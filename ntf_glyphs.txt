@@ -1,0 +1,11 @@
+attention sprites/glyphs/t_atten.spr
+stop sprites/glyphs/t_stop.spr
+go sprites/glyphs/t_go.spr
+dropflag sprites/glyphs/t_dropflag.spr
+droppack sprites/glyphs/t_droppack.spr
+follow sprites/glyphs/t_follow.spr
+heal sprites/glyphs/t_heal.spr
+enemy sprites/glyphs/t_enemy.spr
+sentry sprites/glyphs/t_sg.spr
+ownzed sprites/glyphs/g_ownzed.spr
+whore sprites/glyphs/g_whore.spr
