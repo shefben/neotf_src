@@ -1,0 +1,4 @@
+Simply unzip this file into your half-life folder.
+
+This will put all sprites and models in their proper directories so that
+you won't have to download them from a server.
