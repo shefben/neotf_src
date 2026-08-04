@@ -229,6 +229,113 @@ extern int   NTF_TankAdjPlayerRocketAmmo(edict_t *pEntity, int iAmount);
                                                                     // 000edc0c
 
 // ---------------------------------------------------------------------------
+// Shared entity / engine utilities. These belong in util.cpp (they are in the
+// util half of the binary), and NeoTFShowMenu/NeoTFClearMenu belong to the
+// menu subsystem, but nothing in this tree defines them yet and the admin +
+// ntfsv_create surface cannot link without them. DEFINED IN ntf_admin.cpp.
+// ---------------------------------------------------------------------------
+extern float UTIL_FloorZ(const Vector &vecOrigin);                  // 0012dd10
+extern char *UTIL_FvoxGetTime(int iSeconds);                        // 0012d854
+extern char *UTIL_VecToString(const Vector &vecIn);                 // 00114dc0
+extern int   UTIL_GetEntityCount(char *pszClassname);               // 0012c280
+extern int   UTIL_GetEntityCtByOwner(edict_t *pOwner, int iMode,
+                                     char *pszClassname);           // 0012c19c
+extern edict_t *UTIL_GetEntityByOwner(edict_t *pOwner, int iMode,
+                                      char *pszClassname);          // 0012c048
+extern bool  UTIL_FindEntityByOwner(edict_t *pOwner, int iMode,
+                                    char *pszClassname);            // 0012c01c
+extern void  UTIL_KillEntityByOwner(edict_t *pOwner, int iMode,
+                                    char *pszClassname);            // 0012c0fc
+extern void  NeoTFSetEntKeyValue(edict_t *pEntity, char *pszKey,
+                                 char *pszValue);                   // 0011310c
+extern char *NTF_RANDOM_STRING(int iLength);                        // 001138d4
+extern void  NeoTF_GiveNamedItem(edict_t *pEntity, const char *pszItem);
+                                                                    // 000b0c74
+// The menu subsystem, such as it is -- three functions, owned here.
+extern void  NeoTFShowMenu(edict_t *pEntity, int iSlots, int iTime,
+                           int bNeedMore, char *pszText);           // 00111b1c
+extern void  NeoTFClearMenu(edict_t *pEntity);                      // 00111c8c
+extern void  NeoTFTogglemenu(edict_t *pEntity);                     // 000ba60c
+extern void  NeoTFReloadMOTD(edict_t *pEntity);                     // 000ba458
+extern void  NTF_PrintConEntity(edict_t *pEntity, char *pszText);   // 000eea5c
+extern char *NeoTFTimeStamp(void);                                  // 00112d30
+extern void  NTF_GetHLmp3(edict_t *pEntity);                        // 00115be0
+extern void  NTF_PlayHLmp3(edict_t *pEntity, int iMode, int iTrack);// 00115a4c
+extern void  NTF_ShowTimeleft(edict_t *pEntity);                    // 00112814
+extern void  NTF_ShowDate(edict_t *pEntity);                        // 00112d88
+
+// Both m_Dispatch* families. Wrappers over the entity entry points that pick
+// between our own Dispatch*() and the game DLL's, depending on whether NeoTF
+// is loaded as a Metamod plugin. DEFINED IN ntf_admin.cpp; they belong in
+// dll.cpp next to the Dispatch*() they wrap.
+extern void  m_DispatchBlocked(edict_t *pEntity, edict_t *pOther);  // 0011936c
+
+// ---------------------------------------------------------------------------
+// The NeoTF entity-spawn family. These are the item/ammo half of what
+// ntfsv_create and the admin spawn commands drive; the monster half lives in
+// ntf_monsters.cpp. DEFINED IN ntf_admin.cpp.
+// ---------------------------------------------------------------------------
+
+// NTF_ItemCreate's item selector. Values read off the switch in
+// NTF_ItemCreate @ 000ddc58 and cross-checked against every call site in
+// NTF_SVConCreate @ 0007b624.
+typedef enum
+{
+    NTF_ITEM_QUAD = 0,
+    NTF_ITEM_INVUL,
+    NTF_ITEM_INVIS,
+    NTF_ITEM_AIRTANK,
+    NTF_ITEM_ANTIDOTE
+} NTF_ITEM;
+
+extern edict_t *NTF_ItemCreate(edict_t *pOwner, NTF_ITEM eItem,
+                               const Vector &vecOrigin, const Vector &vecAngles,
+                               int iTeam, float flRespawn, float flLifetime,
+                               bool bOnFloor);                      // 000ddc58
+extern edict_t *NTF_MapWeapon(edict_t *pOwner, const Vector &vecOrigin,
+                              const Vector &vecAngles, int iTeam, int iWeapon,
+                              float flRespawn);                     // 000dce84
+extern edict_t *NTF_WeaponBox(edict_t *pOwner, const Vector &vecOrigin,
+                              const Vector &vecAngles, int iTeam, int iBits,
+                              float flRespawn);                     // 000dd618
+
+// The three handlers that make the two weapon pickups live. Return types are
+// not mangled; all three have a single exit returning an explicit 0 or 1, so
+// they are bool "handled" flags like NTF_TankThink / NTF_BarnacleThink.
+// Wire them into the NeoTF think/touch dispatchers for classnames
+// "ntf_item_weapon" and netname "ntf_item_weaponbox".
+extern bool  NTF_MapWeaponThink(edict_t *pEntity);                  // 000dd314
+extern bool  NTF_MapWeaponTouch(edict_t *pEntity, edict_t *pOther); // 000dd41c
+extern bool  NTF_WeaponBoxTouch(edict_t *pEntity, edict_t *pOther); // 000dda64
+extern edict_t *NTF_CreateSpeedBall(edict_t *pOwner, const Vector &vecOrigin,
+                                    const Vector &vecAngles, int iTeam,
+                                    float flRespawn);               // 000df85c
+extern edict_t *NTF_AmmoRestock(edict_t *pOwner, const Vector &vecOrigin,
+                                int iTeam, int iKind, float flRespawn);
+                                                                    // 000e26a0
+// Returns true when both halves were placed; the mangled name carries no
+// return type, but every path ends in `mov eax,0` / `mov eax,1`.
+extern bool      NTF_CreateTeleportPair(const Vector &vecEntrance,
+                                        const Vector &vecExit,
+                                        const Vector &vecAngles, int iTeam);
+                                                                    // 000e2170
+
+// Owned by other modules' headers, which this TU does not include.
+extern int   NTF_GetTeamColormap(int iTeam);                        // 00114578
+extern void  NTF_InitBoneControllers(edict_t *pEntity);             // 000c5688
+extern float NTF_StudioFrameAdvance(edict_t *pEntity, float flInterval);
+                                                                    // 000c4d54
+extern void      NTF_SpawnAmmopack(edict_t *pEntity, int iHealth, int iArmor,
+                                   int iGren1, int iGren2, bool bDetpack);
+                                                                    // 000df00c
+extern edict_t  *NTF_SpawnAmmoPack(edict_t *pEntity, const Vector &vecOrigin,
+                                   const Vector &vecAngles, int iHealth,
+                                   int iArmor, int iGren1, int iGren2,
+                                   bool bDetpack, int iShells, int iCells,
+                                   int iNails, int iRockets, int iTeam,
+                                   int iDelay);                     // 000df260
+
+// ---------------------------------------------------------------------------
 // AdminCam. In the binary the three command words are dispatched from
 // NeoTFClientCommand @ 000f6648 rather than from NeoTF_AdminCommands, exactly
 // like neotf_cvar; NeoTF_AdminCamCommand() is the block lifted out of it.
@@ -239,6 +346,74 @@ extern void  NeoTFActivateAdminCam(edict_t *pEntity, edict_t *pTarget);
                                                                     // 00110a50
 extern bool  NeoTFAdminCamThink(edict_t *pEntity);                  // 00110c30
 extern int   NeoTF_AdminCamCommand(edict_t *pEntity);        // 000f6648 +0x8918
+
+// The ntf_msg / ntf_getmsg / ntf_dumpmsg / ntf_deletemsg / ntf_replymsg /
+// ntf_reload arm of NeoTFClientCommand, lifted out the same way.
+extern int   NeoTF_AdminMsgCommand(edict_t *pEntity);        // 000f6648 +0x259C
+
+// The caged-player command trap. Must run BEFORE any of the command words it
+// lists reach their real handlers.
+extern int   NeoTF_CagedCommandKill(edict_t *pEntity);       // 000f6648 +0x1F3C
+
+// menuselect. TWO blocks in the binary with different gates -- see the
+// index-base note in ntf_admin.cpp before touching either.
+extern int   NeoTF_ClassMenuSelect(edict_t *pEntity);        // 000f68d0, gate MenuA
+extern int   NeoTF_AdminCamMenuSelect(edict_t *pEntity);     // 000f6ff0, gate MenuB
+
+// ---------------------------------------------------------------------------
+// FoxBot .far areas (ntf_areas.cpp). Signatures come off the mangled symbols:
+//   AreaInside__FP7edict_si            -- edict_s *, NOT const
+//   AreaInsideClosest__FP7edict_s      -- edict_s *, NOT const
+//   AreaDefPointFindNearest__FP7edict_sfi
+//   AreaDefPrintInfo__FP7edict_s
+// NOTE FOR THE neotf.h OWNER: neotf.h:552-553 still declares the first two
+// with a const edict_t *, which mangles differently and is what makes
+// AreaInsideClosest show up in the LNK2019 manifest. Those two lines need the
+// const dropped; ntf_areas.cpp now defines the non-const forms.
+// ---------------------------------------------------------------------------
+extern bool  AreaInside(edict_t *pEntity, int i);                   // 0009b1a4
+extern int   AreaInsideClosest(edict_t *pEntity);                   // 0009b600
+extern int   AreaDefPointFindNearest(edict_t *pEntity, float flRadius,
+                                     int iCorner);                  // 0009b740
+extern void  AreaDefPrintInfo(edict_t *pEntity);                    // 0009bf54
+extern char *NeoTFGetAreaByTeam(int iTeam, int iArea);              // 0009c238
+
+// ---------------------------------------------------------------------------
+// The remaining tail arms of NeoTFClientCommand, lifted the same way as the
+// admin/cvar/cam/msg blocks above. See the block comment in ntf_admin.cpp for
+// the return-value convention: 1 means "the caller must stop processing".
+//
+//   NeoTF_ImpulseCommand           "ntf_impulse"                   000f67df
+//   NeoTF_SayGagCheck              "say" / "say_team"              000f71cd
+//                                  -> 1 means NeoTFClientCommand returns 1
+//   NeoTF_DevInfoCommands          "area"/"entinfo"/"entinfo2"     000f80b0
+//                                  -> 1 means NeoTFClientCommand returns 0
+//   NeoTF_ToggleClipAnglesCommands "toggleclip"/"angles"/"ntf_status"
+//                                                                 000ff67e
+//                                  -> 1 means NeoTFClientCommand returns 0
+// ---------------------------------------------------------------------------
+extern void  NeoTF_ImpulseCommand(edict_t *pEntity);
+extern int   NeoTF_SayGagCheck(edict_t *pEntity);
+extern int   NeoTF_DevInfoCommands(edict_t *pEntity);
+extern int   NeoTF_ToggleClipAnglesCommands(edict_t *pEntity);
+
+// Callees of the four wired-but-unported arms in NeoTF_AdminMsgCommand.
+extern void  NeoTFUndisguiseSpy(edict_t *pEntity);           // specials
+extern void  UTIL_DumpEntity(edict_t *pEntity, int iMode);   // util
+extern void  NeoTFBuildTime(edict_t *pEntity);               // 001118ac
+
+// ---------------------------------------------------------------------------
+// Welcome message. welcomeMsg @ 006cfbc0 is 3520 bytes == 40 * 88, and the
+// 88 is confirmed twice over: the stride in NeoTFWelcomeMsg's print loop
+// (00102ec9 `add ebx,58h`) and the memset length in NeoTFReadWelcomeMsg
+// (00102da3 `push 58h`).
+// ---------------------------------------------------------------------------
+#define NTF_MAX_WELCOME_LINES 40
+#define NTF_WELCOME_LINE_LEN  88
+
+extern char  welcomeMsg[NTF_MAX_WELCOME_LINES][NTF_WELCOME_LINE_LEN];
+extern void  NeoTFReadWelcomeMsg(void);                      // 00102d8c
+extern void  NeoTFWelcomeMsg(edict_t *pEntity);              // 00102e94
 
 // neotf_mp3_playlist -- also dispatched from NeoTFClientCommand.
 extern int   NTF_MP3Playlist(edict_t *pEntity);                     // 00115ee0
@@ -288,6 +463,11 @@ extern const char *NTF_GetPlayerAuthID(edict_t *pEntity);
 // this is a global short at 006c5804+8, filled in at precache time.
 extern int       ntf_sprBeam;
 
+// NTF_SetPlayerVars__FP7edict_s @ 00117470 -- the "ntf_impulse" callee. No
+// path sets eax before the epilogue at its call site (000f67f8 just restores
+// the stack and falls through), so it is void.
+extern void      NTF_SetPlayerVars(edict_t *pEntity);               // 00117470
+
 extern void      NeoTFTalkEntity(edict_t *pEntity, char *pszText);
 extern char     *NeoTFGetTeamName(int iTeam);
 extern bool      NeoTFIsPlayerBot(edict_t *pEntity);
@@ -298,8 +478,6 @@ extern edict_t  *UTIL_FindPlayer(const char *pszName);
 extern edict_t  *UTIL_FindEntityByString2(edict_t *pentStart,
                                           const char *szKeyword,
                                           const char *szValue);
-extern bool      UTIL_IsSubstring(const char *pszHaystack,
-                                  const char *pszNeedle, int iMode);
 extern bool      UTIL_IsInputNumber(const char *pszInput);
 extern bool      FNeoFlagged(edict_t *pEntity, int iFlag);
 extern void      NEOFLAG(edict_t *pEntity, int iFlag);
@@ -308,47 +486,23 @@ extern void      NeoTFMaxspeedRestore(edict_t *pEntity, int flSpeed);
 extern void      NeoTFKillThisPlayer(edict_t *pEntity, int iType);
 extern void      NeoTFBioCannonInfect(edict_t *pEntity, edict_t *pOwner);
 extern bool      NeoTFHasMgInfection(edict_t *pEntity);
-extern void      UTIL_KillEntityByOwner(edict_t *pOwner, int iMode,
-                                        char *pszClassname);
-extern bool      UTIL_FindEntityByOwner(edict_t *pOwner, int iMode,
-                                        char *pszClassname);        // 0012c01c
-extern edict_t  *UTIL_GetEntityByOwner(edict_t *pOwner, int iMode,
-                                       char *pszClassname);         // 0012c048
-extern int       UTIL_GetEntityCtByOwner(edict_t *pOwner, int iMode,
-                                         char *pszClassname);       // 0012c19c
 extern void      NeoTFNoSpamTalkEntity(edict_t *pEntity, char *pszText);
                                                                     // 000ee9d0
 extern bool      NTF_IsInfected(edict_t *pEntity);
-extern void      NeoTF_GiveNamedItem(edict_t *pEntity, const char *pszItem);
-                                                                    // 000b0c74
-extern char     *NTF_RANDOM_STRING(int iLength);                    // 001138d4
-extern void      NeoTFClearMenu(edict_t *pEntity);                  // 00111c8c
-extern void      NeoTFReloadMOTD(edict_t *pEntity);                 // 000ba458
-
-// The two ammopack spawners. Both belong to the entity-spawn subsystem
-// (NTF_SVConCreate uses NTF_SpawnAmmoPack too); only the two admin command
-// words that drive them are implemented here.
-extern void      NTF_SpawnAmmopack(edict_t *pEntity, int iHealth, int iArmor,
-                                   int iGren1, int iGren2, bool bDetpack);
-                                                                    // 000df00c
-extern edict_t  *NTF_SpawnAmmoPack(edict_t *pEntity, const Vector &vecOrigin,
-                                   const Vector &vecAngles, int iHealth,
-                                   int iArmor, int iGren1, int iGren2,
-                                   bool bDetpack, int iShells, int iCells,
-                                   int iNails, int iRockets, int iTeam,
-                                   int iDelay);                     // 000df260
-extern void      NTF_ShowTimeleft(edict_t *pEntity);
-extern void      NTF_ShowDate(edict_t *pEntity);
-extern void      NTF_PlayHLmp3(edict_t *pEntity, int iMode, int iTrack);
+extern int       NeoTFGetIFF(edict_t *pOne, edict_t *pTwo);         // 001127c0
+// The number->vox-word half of UTIL_FvoxGetTime. Util-owned, still unported.
+extern char     *UTIL_FvoxGetNumber(int iValue, bool bLeadingZero);
+                                                                    // 0012d63c
 extern void      NeoTFSuperTrail(edict_t *pEntity, int iRadius, bool bGlow,
                                  bool bWhite, bool bFollow);
 extern void      NeoTFInvulnerableMarker(edict_t *pEntity, float flTime);
-extern void      NeoTFSetEntKeyValue(edict_t *pEntity, char *pszKey,
-                                     char *pszValue);
 extern edict_t  *NeoTFFindEntityForward(edict_t *pEntity, float flRange);
 extern bool      NTF_ClassLock(edict_t *pEntity);
 extern void      UTIL_ClientSpeak(edict_t *pEntity, const char *pszSentence);
-extern void      UTIL_SpeakSound(const Vector &vecOrigin, float flRange,
+// Second parameter is int, not float: the shipped symbol is
+// UTIL_SpeakSound__FRC6VectoriiPCc -- `i`, `i`, and g++ 2.x would have mangled
+// a float as `f`. ntf_multigun.h and ntf_monsters.h had this right.
+extern void      UTIL_SpeakSound(const Vector &vecOrigin, int iRange,
                                  int iPitch, const char *pszSentence);
 extern void      UTIL_SpeakSoundPlayer(edict_t *pEntity, const char *pszSentence);
 extern void      UTIL_EmitPlayerPainSound(edict_t *pEntity);
@@ -369,6 +523,8 @@ extern void      NeoTFReload(void);
 extern void      m_DispatchUse(edict_t *pEntity, edict_t *pOther);
 extern void      m_DispatchSpawn(edict_t *pEntity);
 extern void      m_DispatchTouch(edict_t *pEntity, edict_t *pOther);
+extern void      m_DispatchKeyValue(edict_t *pEntity, KeyValueData *pkvd);
+                                                                    // 0011942c
 
 // Per-entity tables owned by the core; the admin commands only read/write a
 // couple of fields in each.

@@ -189,7 +189,9 @@ extern void  UTIL_ComputerGibs(const Vector &vecOrigin, float flRadius, int iCou
 extern bool  NeoTFIsPlayer(edict_t *pEntity);
 extern bool  NeoTFIsInvulnerable(edict_t *pEntity);
 extern bool  NeoTFIsMultigun(edict_t *pEntity);
-extern int   NeoTFKillThisPlayer(edict_t *pEntity, int iReason);
+// void, not int -- see the note in ntf_multigun.h. Single exit at 000c5b73
+// with a call to m_DispatchTouch immediately before the epilogue.
+extern void  NeoTFKillThisPlayer(edict_t *pEntity, int iReason);
 extern float NeoTFGetPlayerDamage(edict_t *pEntity, float flDamage, bool a, bool b, bool c);
 extern void  NeoTFExecClientCommand(edict_t *pEntity, char *pszCommand);
 extern int   GetTFCBuildingType(edict_t *pEntity);

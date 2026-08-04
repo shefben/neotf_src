@@ -31,6 +31,13 @@
 #include "weapons.h"
 #include "gamerules.h"
 
+// Same shim ntf_admin.cpp uses; UTIL_IsSubstring needs the n-limited form.
+#ifdef _WIN32
+#define ntf_strnicmp _strnicmp
+#else
+#define ntf_strnicmp strncasecmp
+#endif
+
 //
 // Moved here verbatim from the pre-Steam ../engine/studio.h, where it sat
 // outside the include guard as a definition. Declared in util.h; see the note
@@ -955,6 +962,216 @@ void UTIL_SayTextAll( const char *pText, CBaseEntity *pEntity )
 	MESSAGE_END();
 }
 
+
+//=============================================================================
+// The fvox number-to-sentence family.
+//
+// UTIL_FvoxGetTime (0012d854, in ntf_admin.cpp) builds a HL vox sentence from
+// a number of seconds; these five are what it stands on. All of them were
+// declared but undefined until now, so ntf_admin.cpp's NTF_ShowTimeleft could
+// never have linked.
+//
+// In the binary each of the four word tables is an array of char[80] built on
+// the STACK by a run of strcpy/immediate stores every single call -- 800 bytes
+// of copying to look up one word. That is faithfully pointless, so they are
+// static const tables here; the observable result is identical.
+//
+// The short words appear in IDA as bare integers and `unk_` symbols because
+// they fit in an immediate: 0x656E6F is "one", 0x6F7774 is "two", 0x786973 is
+// "six", 0x6E6574 is "ten". They are not pointers.
+//
+// "fourty" is the binary's spelling. Left alone -- it names a real sound file.
+//
+// Every one of these returns a pointer to a local buffer in the original.
+// Ported as `static` for the same reason as NTF_RANDOM_STRING: a dangling
+// return is UB, not behaviour, and there is nothing to be faithful to. The
+// property call sites depend on -- valid until the next call -- is preserved.
+//=============================================================================
+
+// UTIL_FvoxDigits @ 0012d1d4. Out of range collapses to index 0, "blip".
+char *UTIL_FvoxDigits( int iValue )
+{
+	static const char *const szDigits[10] =
+	{
+		"blip", "one", "two", "three", "four",
+		"five", "six", "seven", "eight", "nine"
+	};
+	static char szBuf[192];
+
+	if( (unsigned int)iValue > 9 )
+		iValue = 0;
+
+	szBuf[0] = 0;
+	sprintf( szBuf, "%s", szDigits[iValue] );
+	return szBuf;
+}
+
+// UTIL_FvoxTens @ 0012d2d4. The guard at 0012d3xx is
+// `(unsigned)(iValue - 20) > 0x4F`, i.e. anything outside 20..99 -> "blip".
+char *UTIL_FvoxTens( int iValue )
+{
+	static const char *const szTens[10] =
+	{
+		"blip", "ten", "twenty", "thirty", "fourty",
+		"fifty", "sixty", "seventy", "eighty", "ninety"
+	};
+	static char szBuf[192];
+
+	if( (unsigned int)(iValue - 20) > 0x4F )
+		iValue = 0;
+
+	szBuf[0] = 0;
+	sprintf( szBuf, "%s", szTens[iValue / 10] );
+	return szBuf;
+}
+
+// UTIL_FvoxTeens @ 0012d440. Note the out-of-range value here is 10, not 0 --
+// this table starts at "ten" and has no "blip" entry.
+char *UTIL_FvoxTeens( int iValue )
+{
+	static const char *const szTeens[10] =
+	{
+		"ten", "eleven", "twelve", "thirteen", "fourteen",
+		"fifteen", "sixteen", "seventeen", "eighteen", "nineteen"
+	};
+	static char szBuf[192];
+
+	if( (unsigned int)(iValue - 10) > 9 )
+		iValue = 10;
+
+	szBuf[0] = 0;
+	sprintf( szBuf, "%s", szTeens[iValue - 10] );
+	return szBuf;
+}
+
+// UTIL_FvoxHundreds @ 0012d5b0.
+//
+// The guard is `(unsigned)(iValue - 100) > 0x63`, so the ONLY accepted range is
+// 100..199 and the only non-"blip" answer is "onehundred". There is no "two
+// hundred" in the table at all. That is consistent rather than broken:
+// UTIL_FvoxGetNumber's own entry guard is `(unsigned)(n - 1) <= 0xC6`, which
+// caps the whole family at 199.
+char *UTIL_FvoxHundreds( int iValue )
+{
+	static const char *const szHundreds[2] = { "blip", "onehundred" };
+	static char szBuf[192];
+
+	if( (unsigned int)(iValue - 100) > 0x63 )
+		iValue = 0;
+
+	szBuf[0] = 0;
+	sprintf( szBuf, "%s", szHundreds[iValue / 100] );
+	return szBuf;
+}
+
+// UTIL_FvoxGetNumber @ 0012d63c (UTIL_FvoxGetNumber__Fib -- second parameter
+// is a bool).
+//
+// Spells iValue as vox words joined by '.'. bNoPrefix suppresses the "fvox/"
+// path prefix, for when the caller is appending to a sentence that already has
+// one.
+//
+// The teens arm is guarded on `!bTens`, so 10..19 is only reached when the tens
+// arm did not fire -- correct, since "ten".."nineteen" have no tens word.
+char *UTIL_FvoxGetNumber( int iValue, bool bNoPrefix )
+{
+	static char szOut[8192];
+	char szPart[8192];
+	int  iRest = iValue;
+	bool bHundreds = false;
+	bool bTens = false;
+	bool bTeens = false;
+
+	szOut[0] = 0;
+	szPart[0] = 0;
+
+	// (unsigned)(iValue - 1) <= 0xC6 == 1..199
+	if( (unsigned int)(iValue - 1) > 0xC6 )
+	{
+		sprintf( szOut, "fvox/blip\n" );
+		return szOut;
+	}
+
+	if( bNoPrefix )
+		szOut[0] = 0;
+	else
+		strcpy( szOut, "fvox/" );
+
+	if( iValue > 99 )
+	{
+		sprintf( szPart, "%s", UTIL_FvoxHundreds( iValue ) );
+		strcat( szOut, szPart );
+		bHundreds = true;
+		iRest = iValue % 100;
+	}
+
+	if( iRest > 19 )
+	{
+		if( bHundreds )
+			strcat( szOut, "." );
+		sprintf( szPart, "%s", UTIL_FvoxTens( iRest ) );
+		strcat( szOut, szPart );
+		bTens = true;
+		// NOTE: the original re-derives this from iValue, not iRest. Same
+		// answer for every value it accepts, but reproduced as written.
+		iRest = iValue % 10;
+	}
+
+	if( (unsigned int)(iRest - 10) <= 9 && !bTens )
+	{
+		if( bHundreds )
+			strcat( szOut, "." );
+		sprintf( szPart, "%s", UTIL_FvoxTeens( iRest ) );
+		strcat( szOut, szPart );
+		bTeens = true;
+	}
+
+	if( (unsigned int)(iRest - 1) <= 8 && !bTeens )
+	{
+		if( bTens || bHundreds )
+			strcat( szOut, "." );
+		sprintf( szPart, "%s", UTIL_FvoxDigits( iRest ) );
+		strcat( szOut, szPart );
+	}
+
+	return szOut;
+}
+
+// UTIL_IsSubstring @ 0012c348 (UTIL_IsSubstring__FPCcT0b -- the third
+// parameter is `b`, a bool, not an int).
+//
+// Walks pszHaystack one character at a time and reports whether pszNeedle
+// occurs anywhere in it. The needle length comes from an inlined strlen at
+// 0012c351..0012c39a -- the run of `cmp [esi],ah` / `test eax,0FF0000h` there
+// is GCC 2.95's aligned strlen expansion, nothing more.
+//
+// Two original oddities, both reproduced rather than fixed:
+//
+//  * bEnable == false makes the function ALWAYS return false. The test at
+//    0012c3a1 is inside the loop, so when it fails the body just walks ebx to
+//    the end of the haystack and drops into `mov al,0` at 0012c3d6. Every
+//    shipped call site passes 1, so this never fires in practice.
+//  * The strncmp at 0012c3bf is dead. It is only reached when the strncasecmp
+//    at 0012c3ad returned non-zero, and an exact match implies a
+//    case-insensitive one, so it can never be the call that succeeds.
+bool UTIL_IsSubstring( const char *pszHaystack, const char *pszNeedle, bool bEnable )
+{
+	size_t n = strlen( pszNeedle );
+
+	for( const char *p = pszHaystack; *p; p++ )
+	{
+		if( !bEnable )
+			continue;
+
+		if( ntf_strnicmp( p, pszNeedle, n ) == 0 )
+			return true;
+
+		if( strncmp( p, pszNeedle, n ) == 0 )
+			return true;
+	}
+
+	return false;
+}
 
 char *UTIL_dtos1( int d )
 {
@@ -2785,3 +3002,136 @@ bool FVisible( const Vector &vecOrigin, edict_t *pEdict )
    }
 }
 
+
+void UTIL_DumpEntity(edict_t *pEntity, int iIndent)
+{
+	char  szIndent[128];
+	char *p = szIndent;
+	int   n = iIndent + 1;
+
+	if(n > 0)
+	{
+		do
+		{
+			*p++ = ' ';
+			n--;
+		}
+		while(n);
+	}
+
+	*p = '\0';
+
+	iIndent += 5;	// 0012b22e -- the parameter itself is bumped
+
+	UTIL_LogPrintf("%s ---- entity dump of 0x%x ----\n", szIndent, (unsigned int)pEntity);
+	UTIL_LogPrintf("%sClassname     : %s\n", szIndent, STRING(pEntity->v.classname));
+	UTIL_LogPrintf("%sNetname       : %s\n", szIndent, STRING(pEntity->v.netname));
+	UTIL_LogPrintf("%sGlobalname    : %s\n", szIndent, STRING(pEntity->v.globalname));
+	UTIL_LogPrintf("%sImpacttime : %f, Starttime: %f\n", szIndent,
+	               pEntity->v.impacttime, pEntity->v.starttime);
+	UTIL_LogPrintf("%sFixangle : %d, Idealpitch: %f, Pitch_speed: %f, Idealyaw: %f, Yaw_speed: %f\n",
+	               szIndent, pEntity->v.fixangle, pEntity->v.idealpitch,
+	               pEntity->v.pitch_speed, pEntity->v.ideal_yaw, pEntity->v.yaw_speed);
+	UTIL_LogPrintf("%sModelindex    : %d\n", szIndent, pEntity->v.modelindex);
+	UTIL_LogPrintf("%sModel         : %s\n", szIndent, STRING(pEntity->v.model));
+	UTIL_LogPrintf("%sViewmodel     : %d\n", szIndent, pEntity->v.viewmodel);
+	UTIL_LogPrintf("%sWeaponmodel   : %d\n", szIndent, pEntity->v.weaponmodel);
+	UTIL_LogPrintf("%sltime         : %f\n", szIndent, pEntity->v.ltime);
+	UTIL_LogPrintf("%sNextThink     : %f\n", szIndent, pEntity->v.nextthink);
+	UTIL_LogPrintf("%sMovetype: %d, Solid: %d, Skin: %d, Body: %d, Effects: %d\n",
+	               szIndent, pEntity->v.movetype, pEntity->v.solid,
+	               pEntity->v.skin, pEntity->v.body, pEntity->v.effects);
+	UTIL_LogPrintf("%sGravity       : %f\n", szIndent, pEntity->v.gravity);
+	UTIL_LogPrintf("%sFriction      : %f\n", szIndent, pEntity->v.friction);
+	UTIL_LogPrintf("%sLight_level   : %d\n", szIndent, pEntity->v.light_level);
+	UTIL_LogPrintf("%sSequence : %d, Gaitsequence: %d\n", szIndent,
+	               pEntity->v.sequence, pEntity->v.gaitsequence);
+	UTIL_LogPrintf("%sFrame : %f, Animtime: %f, Framerate: %f\n", szIndent,
+	               pEntity->v.frame, pEntity->v.animtime, pEntity->v.framerate);
+	UTIL_LogPrintf("%sHealth        : %f\n", szIndent, pEntity->v.health);
+	UTIL_LogPrintf("%sFrags         : %f\n", szIndent, pEntity->v.frags);
+	UTIL_LogPrintf("%sWeapons       : %d\n", szIndent, pEntity->v.weapons);
+	UTIL_LogPrintf("%sDeadFlag      : %d\n", szIndent, pEntity->v.deadflag);
+
+	UTIL_LogPrintf("%sChain         : 0x%x\n", szIndent, (unsigned int)pEntity->v.chain);
+	if(!FNullEnt(pEntity->v.chain))
+		UTIL_DumpEntity(pEntity->v.chain, iIndent);
+
+	UTIL_LogPrintf("%sDmgInflictor  : 0x%x\n", szIndent, (unsigned int)pEntity->v.dmg_inflictor);
+	if(!FNullEnt(pEntity->v.dmg_inflictor))
+		UTIL_DumpEntity(pEntity->v.dmg_inflictor, iIndent);
+
+	UTIL_LogPrintf("%sEnemy         : 0x%x\n", szIndent, (unsigned int)pEntity->v.enemy);
+	if(!FNullEnt(pEntity->v.enemy))
+		UTIL_DumpEntity(pEntity->v.enemy, iIndent);
+
+	UTIL_LogPrintf("%sAiment        : 0x%x\n", szIndent, (unsigned int)pEntity->v.aiment);
+	if(!FNullEnt(pEntity->v.aiment))
+		UTIL_DumpEntity(pEntity->v.aiment, iIndent);
+
+	UTIL_LogPrintf("%sOwner         : 0x%x\n", szIndent, (unsigned int)pEntity->v.owner);
+	if(!FNullEnt(pEntity->v.owner))
+		UTIL_DumpEntity(pEntity->v.owner, iIndent);
+
+	UTIL_LogPrintf("%sGroundentity  : 0x%x\n", szIndent, (unsigned int)pEntity->v.groundentity);
+	if(!FNullEnt(pEntity->v.groundentity))
+		UTIL_DumpEntity(pEntity->v.groundentity, iIndent);
+
+	UTIL_LogPrintf("%sSpawnflags     : 0x%x\n", szIndent, pEntity->v.spawnflags);
+	UTIL_LogPrintf("%sFlags          : 0x%x\n", szIndent, pEntity->v.flags);
+	UTIL_LogPrintf("%sColormap       : 0x%x\n", szIndent, pEntity->v.colormap);
+	UTIL_LogPrintf("%sTeam           : %d\n", szIndent, pEntity->v.team);
+	UTIL_LogPrintf("%smax_health     : %f\n", szIndent, pEntity->v.max_health);
+	UTIL_LogPrintf("%steleport_time  : %f\n", szIndent, pEntity->v.teleport_time);
+	UTIL_LogPrintf("%sarmortype : %f, armorvalue :%f\n", szIndent,
+	               pEntity->v.armortype, pEntity->v.armorvalue);
+	UTIL_LogPrintf("%swaterlevel: %d, watertype :%d\n", szIndent,
+	               pEntity->v.waterlevel, pEntity->v.watertype);
+	UTIL_LogPrintf("%sTarget         : %s\n", szIndent, STRING(pEntity->v.target));
+	UTIL_LogPrintf("%sTarget Name    : %s\n", szIndent, STRING(pEntity->v.targetname));
+	UTIL_LogPrintf("%sNetname        : %s\n", szIndent, STRING(pEntity->v.netname));
+	UTIL_LogPrintf("%sMessage        : %s\n", szIndent, STRING(pEntity->v.message));
+	UTIL_LogPrintf("%sdmg_take : %f, dmg_save: %f, dmg: %f, dmgtime: %f\n", szIndent,
+	               pEntity->v.dmg_take, pEntity->v.dmg_save,
+	               pEntity->v.dmg, pEntity->v.dmgtime);
+	UTIL_LogPrintf("%snoise : %s, noise1: %s, noise2: %s, noise3: %s\n", szIndent,
+	               STRING(pEntity->v.noise), STRING(pEntity->v.noise1),
+	               STRING(pEntity->v.noise2), STRING(pEntity->v.noise3));
+	UTIL_LogPrintf("%sspeed : %f, air_finished: %f, pain_finished: %f, radsuit_finished: %f\n",
+	               szIndent, pEntity->v.speed, pEntity->v.air_finished,
+	               pEntity->v.pain_finished, pEntity->v.radsuit_finished);
+	UTIL_LogPrintf("%sPlayer Class   : %d\n", szIndent, pEntity->v.playerclass);
+	UTIL_LogPrintf("%sMax Speed      : %f\n", szIndent, pEntity->v.maxspeed);
+	UTIL_LogPrintf("%sFOV            : %f\n", szIndent, pEntity->v.fov);
+	UTIL_LogPrintf("%sWeaponanim: %d, pushmsec: %d, bInDuck: %d\n", szIndent,
+	               pEntity->v.weaponanim, pEntity->v.pushmsec, pEntity->v.bInDuck);
+	UTIL_LogPrintf("%sflTimeStepSound: %d, flSwimTime: %d, flDuckTime: %d, iStepLeft: %d, flFallVelocity: %f\n",
+	               szIndent, pEntity->v.flTimeStepSound, pEntity->v.flSwimTime,
+	               pEntity->v.flDuckTime, pEntity->v.iStepLeft, pEntity->v.flFallVelocity);
+	UTIL_LogPrintf("%sgamestate: %d, oldbuttons: %d, gropuinfo: %d\n", szIndent,
+	               pEntity->v.gamestate, pEntity->v.oldbuttons, pEntity->v.groupinfo);
+	UTIL_LogPrintf("%siuser1         : %d\n", szIndent, pEntity->v.iuser1);
+	UTIL_LogPrintf("%siuser2         : %d\n", szIndent, pEntity->v.iuser2);
+	UTIL_LogPrintf("%siuser3         : %d\n", szIndent, pEntity->v.iuser3);
+	UTIL_LogPrintf("%siuser4         : %d\n", szIndent, pEntity->v.iuser4);
+	UTIL_LogPrintf("%sfuser1         : %f\n", szIndent, pEntity->v.fuser1);
+	UTIL_LogPrintf("%sfuser2         : %f\n", szIndent, pEntity->v.fuser2);
+	UTIL_LogPrintf("%sfuser3         : %f\n", szIndent, pEntity->v.fuser3);
+	UTIL_LogPrintf("%sfuser4         : %f\n", szIndent, pEntity->v.fuser4);
+
+	UTIL_LogPrintf("%seuser1         : 0x%x\n", szIndent, (unsigned int)pEntity->v.euser1);
+	if(pEntity->v.euser1)
+		UTIL_DumpEntity(pEntity->v.euser1, iIndent);
+
+	UTIL_LogPrintf("%seuser2         : 0x%x\n", szIndent, (unsigned int)pEntity->v.euser2);
+	if(!FNullEnt(pEntity->v.euser2))
+		UTIL_DumpEntity(pEntity->v.euser2, iIndent);
+
+	UTIL_LogPrintf("%seuser3         : 0x%x\n", szIndent, (unsigned int)pEntity->v.euser3);
+	if(!FNullEnt(pEntity->v.euser3))
+		UTIL_DumpEntity(pEntity->v.euser3, iIndent);
+
+	UTIL_LogPrintf("%seuser4         : 0x%x\n", szIndent, (unsigned int)pEntity->v.euser4);
+	if(!FNullEnt(pEntity->v.euser4))
+		UTIL_DumpEntity(pEntity->v.euser4, iIndent);
+}

@@ -23,9 +23,36 @@
 #include "neotf.h"
 #include "ntf_admin.h"
 
+// The m_Dispatch* family below needs gpGamedllFuncs->dllapi_table.
+//
+// meta_api.h cannot be included here: it re-includes Metamod's own util.h,
+// which redefines ENT/OFFSET/FIND_ENTITY_BY_* against the SDK's util.h that
+// this TU already has (every one of them "already has a body").
+//
+// !!! DO NOT "TIDY" THIS INTO A NAMED STRUCT. !!!
+//
+// This is a mirror of the anonymous struct in metamod/meta_api.h, and it has
+// to stay anonymous-with-this-exact-typedef-name. MSVC decorates a global of
+// an unnamed-struct-with-typedef using the TYPEDEF name, so
+//     ?gpGamedllFuncs@@3PAUgamedll_funcs_t@@A
+// here matches the definition in meta_api.cpp. Giving the struct a tag, or
+// renaming the typedef, silently produces a DIFFERENT decorated symbol: it
+// still compiles, and it fails only at link time. The compile-only build
+// cannot see it; scratchpad\linkcheck.bat is the only thing that can.
+//
+// If Metamod's meta_api.h ever gains a struct tag, copy it verbatim.
+typedef struct {
+	DLL_FUNCTIONS		*dllapi_table;
+	NEW_DLL_FUNCTIONS	*newapi_table;
+} gamedll_funcs_t;
+
+extern bool mr_meta;						// meta_api.cpp
+extern gamedll_funcs_t *gpGamedllFuncs;		// meta_api.cpp
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>			// NeoTFTimeStamp
 
 #ifdef _WIN32
 #define ntf_stricmp _stricmp
@@ -720,6 +747,1061 @@ bool NeoTFIsValidNeoCvar(char *pszCvar, bool bAllowRestricted){
 
 
 //=============================================================================
+//  SHARED ENTITY / ENGINE UTILITIES
+//
+//  Most of these live in the util.cpp half of the binary, not in the admin
+//  code, but nothing in this tree defines them yet and the admin +
+//  ntfsv_create command surface cannot link without them. Move them to
+//  util.cpp when that file is brought up to 1.9.
+//
+//  NeoTFShowMenu / NeoTFClearMenu / NeoTFTogglemenu are NOT in that category:
+//  they are the whole of the menu subsystem and this module owns them.
+//=============================================================================
+
+//=============================================================================
+//  THE m_Dispatch* FAMILY
+//
+//  001190cc / 001191ec / 001192ac / 0011936c / 0011942c.
+//
+//  NeoTF runs either as a Metamod plugin or as the game DLL itself, and every
+//  place in the mod that has to fire an entity entry point goes through one of
+//  these five shims rather than calling the entry point directly:
+//
+//    standalone (mr_meta == false)  -> our own Dispatch*() in dll.cpp, which
+//                                      already chains to other_gFunctionTable
+//    under Metamod (mr_meta == true) -> NeoTFDispatch*() first, and only if
+//                                      that returns 0 ("not handled") chain
+//                                      to the real game DLL through
+//                                      gpGamedllFuncs->dllapi_table
+//
+//  The dllapi_table slot each one uses is fixed by the DLL_FUNCTIONS layout
+//  and matches the binary exactly: +4 pfnSpawn, +12 pfnUse, +16 pfnTouch,
+//  +20 pfnBlocked, +24 pfnKeyValue.
+//
+//  Return types are not mangled. m_DispatchSpawn's binary form really does
+//  carry an int back (both of its callees return int), but the other four
+//  chain to void functions so their eax is leftover, and no call site in the
+//  mod reads any of the five. All four headers that declare them -- this one,
+//  ntf_monsters.h, ntf_multigun.h, ntf_specials.h -- say void, so void is what
+//  they are here; changing that would mean touching four headers for a value
+//  nothing consumes.
+//
+//  These belong in dll.cpp next to the Dispatch*() they wrap. They are here
+//  because dll.cpp is not in this agent's scope and nothing else defines them.
+//=============================================================================
+void m_DispatchSpawn(edict_t *pEntity)
+{
+	if(!mr_meta)
+	{
+		DispatchSpawn(pEntity);
+		return;
+	}
+
+	if(!NeoTFDispatchSpawn(pEntity))
+		(*gpGamedllFuncs->dllapi_table->pfnSpawn)(pEntity);
+}
+
+void m_DispatchUse(edict_t *pEntity, edict_t *pOther)
+{
+	if(!mr_meta)
+	{
+		DispatchUse(pEntity, pOther);
+		return;
+	}
+
+	if(!NeoTFDispatchUse(pEntity, pOther))
+		(*gpGamedllFuncs->dllapi_table->pfnUse)(pEntity, pOther);
+}
+
+void m_DispatchTouch(edict_t *pEntity, edict_t *pOther)
+{
+	if(!mr_meta)
+	{
+		DispatchTouch(pEntity, pOther);
+		return;
+	}
+
+	if(!NeoTFDispatchTouch(pEntity, pOther))
+		(*gpGamedllFuncs->dllapi_table->pfnTouch)(pEntity, pOther);
+}
+
+void m_DispatchBlocked(edict_t *pEntity, edict_t *pOther)
+{
+	if(!mr_meta)
+	{
+		DispatchBlocked(pEntity, pOther);
+		return;
+	}
+
+	if(!NeoTFDispatchBlocked(pEntity, pOther))
+		(*gpGamedllFuncs->dllapi_table->pfnBlocked)(pEntity, pOther);
+}
+
+void m_DispatchKeyValue(edict_t *pEntity, KeyValueData *pkvd)
+{
+	if(!mr_meta)
+	{
+		DispatchKeyValue(pEntity, pkvd);
+		return;
+	}
+
+	if(!NeoTFDispatchKeyValue(pEntity, pkvd))
+		(*gpGamedllFuncs->dllapi_table->pfnKeyValue)(pEntity, pkvd);
+}
+
+
+//-----------------------------------------------------------------------------
+// UTIL_FloorZ @ 0012dd10
+//
+// Traces 4096 units straight down and returns the z the trace landed on. If
+// nothing was hit the far end of the trace is returned, i.e. origin.z - 4096.
+//-----------------------------------------------------------------------------
+float UTIL_FloorZ(const Vector &vecOrigin)
+{
+	TraceResult	tr;
+	Vector		vecEnd;
+
+	vecEnd.x = vecOrigin.x;
+	vecEnd.y = vecOrigin.y;
+	vecEnd.z = vecOrigin.z - 4096;
+
+	UTIL_TraceLine(vecOrigin, vecEnd, ignore_monsters, NULL, &tr);
+
+	if(tr.flFraction != 1.0)
+		return tr.vecEndPos.z;
+	return vecEnd.z;
+}
+
+//-----------------------------------------------------------------------------
+// UTIL_VecToString @ 00114dc0
+//
+// Formats a vector the way the engine's keyvalue parser wants it. Returns a
+// pointer to a static buffer, so two live results cannot coexist -- every
+// call site in the binary hands the result straight to NeoTFSetEntKeyValue.
+//-----------------------------------------------------------------------------
+char *UTIL_VecToString(const Vector &vecIn)
+{
+	static char	tString[128];
+
+	tString[0] = 0;
+	_snprintf(tString, 0x7F, "%d %d %d", (int)vecIn.x, (int)vecIn.y, (int)vecIn.z);
+	tString[127] = 0;
+	return tString;
+}
+
+//-----------------------------------------------------------------------------
+// UTIL_GetEntityCount @ 0012c280
+//
+// Counts live entities of one classname. The walk stops early (rather than
+// skipping) on the first entity whose pev has no containing edict.
+//-----------------------------------------------------------------------------
+int UTIL_GetEntityCount(char *pszClassname)
+{
+	CBaseEntity	*pEnt;
+	char		tString[256];
+	int			iCount;
+
+	iCount = 0;
+	pEnt = NULL;
+	while((pEnt = UTIL_FindEntityByClassname(pEnt, pszClassname)) != NULL)
+	{
+		if(FNullEnt(pEnt->pev))
+			break;
+		iCount++;
+	}
+
+	if((int)CVAR_GET_FLOAT("ntf_feature_devmode") > 1)
+	{
+		tString[0] = 0;
+		sprintf(tString, "In UTIL_GetEntityCount( \"%s\" ), returning %d.\n", pszClassname, iCount);
+		UTIL_LogPrintf(tString);
+	}
+
+	return iCount;
+}
+
+//-----------------------------------------------------------------------------
+// UTIL_GetEntityCtByOwner @ 0012c19c
+//
+// As above, but only counts the ones owned by pOwner. iMode selects which
+// entvars_t field carries the ownership -- the same REMOVE_BY_* encoding
+// NTF_RemoveEntByOwner uses.
+//-----------------------------------------------------------------------------
+int UTIL_GetEntityCtByOwner(edict_t *pOwner, int iMode, char *pszClassname)
+{
+	CBaseEntity	*pEnt;
+	int			iCount;
+
+	iCount = 0;
+	pEnt = NULL;
+	while((pEnt = UTIL_FindEntityByClassname(pEnt, pszClassname)) != NULL)
+	{
+		if(FNullEnt(pEnt->pev))
+			return iCount;
+
+		switch(iMode)
+		{
+		case REMOVE_BY_OWNER:
+			if(pEnt->pev->owner == pOwner) iCount++;
+			break;
+		case REMOVE_BY_EUSER1:
+			if(pEnt->pev->euser1 == pOwner) iCount++;
+			break;
+		case REMOVE_BY_EUSER2:
+			if(pEnt->pev->euser2 == pOwner) iCount++;
+			break;
+		case REMOVE_BY_EUSER3:
+			if(pEnt->pev->euser3 == pOwner) iCount++;
+			break;
+		case REMOVE_BY_EUSER4:
+			if(pEnt->pev->euser4 == pOwner) iCount++;
+			break;
+		case REMOVE_BY_OWNER_EUSER1:
+			if(pEnt->pev->owner == pOwner || pEnt->pev->euser1 == pOwner) iCount++;
+			break;
+		default:
+			break;
+		}
+	}
+
+	return iCount;
+}
+
+//-----------------------------------------------------------------------------
+// UTIL_GetEntityByOwner @ 0012c048
+//
+// Same iMode encoding as UTIL_GetEntityCtByOwner, but returns the first hit.
+// NOTE the walk here does NOT stop on a pev with no containing edict the way
+// the counting twin does -- it just keeps going.
+//-----------------------------------------------------------------------------
+edict_t *UTIL_GetEntityByOwner(edict_t *pOwner, int iMode, char *pszClassname)
+{
+	CBaseEntity	*pEnt;
+
+	pEnt = NULL;
+	while((pEnt = UTIL_FindEntityByClassname(pEnt, pszClassname)) != NULL)
+	{
+		switch(iMode)
+		{
+		case REMOVE_BY_OWNER:
+			if(pEnt->pev->owner == pOwner) return ENT(pEnt->pev);
+			break;
+		case REMOVE_BY_EUSER1:
+			if(pEnt->pev->euser1 == pOwner) return ENT(pEnt->pev);
+			break;
+		case REMOVE_BY_EUSER2:
+			if(pEnt->pev->euser2 == pOwner) return ENT(pEnt->pev);
+			break;
+		case REMOVE_BY_EUSER3:
+			if(pEnt->pev->euser3 == pOwner) return ENT(pEnt->pev);
+			break;
+		case REMOVE_BY_EUSER4:
+			if(pEnt->pev->euser4 == pOwner) return ENT(pEnt->pev);
+			break;
+		case REMOVE_BY_OWNER_EUSER1:
+			if(pEnt->pev->owner == pOwner || pEnt->pev->euser1 == pOwner)
+				return ENT(pEnt->pev);
+			break;
+		default:
+			break;
+		}
+	}
+
+	return NULL;
+}
+
+//-----------------------------------------------------------------------------
+// UTIL_FindEntityByOwner @ 0012c01c
+//-----------------------------------------------------------------------------
+bool UTIL_FindEntityByOwner(edict_t *pOwner, int iMode, char *pszClassname)
+{
+	return UTIL_GetEntityByOwner(pOwner, iMode, pszClassname) != NULL;
+}
+
+//-----------------------------------------------------------------------------
+// UTIL_KillEntityByOwner @ 0012c0fc
+//
+// Kills EVERY match, not just the first. It does not set FL_KILLME -- it
+// drops pev->health to -1 and leaves the entity's own think/damage code to
+// tear it down, which is what NTF_RemoveOneEnt's neo-class-12 arm also does.
+//
+// NOTE the `default:` arm returns instead of breaking, so an out-of-range
+// iMode ends the walk after the first entity rather than before it.
+// Reproduced.
+//-----------------------------------------------------------------------------
+void UTIL_KillEntityByOwner(edict_t *pOwner, int iMode, char *pszClassname)
+{
+	CBaseEntity	*pEnt;
+
+	pEnt = NULL;
+	while((pEnt = UTIL_FindEntityByClassname(pEnt, pszClassname)) != NULL)
+	{
+		switch(iMode)
+		{
+		case REMOVE_BY_OWNER:
+			if(pEnt->pev->owner == pOwner) pEnt->pev->health = -1;
+			break;
+		case REMOVE_BY_EUSER1:
+			if(pEnt->pev->euser1 == pOwner) pEnt->pev->health = -1;
+			break;
+		case REMOVE_BY_EUSER2:
+			if(pEnt->pev->euser2 == pOwner) pEnt->pev->health = -1;
+			break;
+		case REMOVE_BY_EUSER3:
+			if(pEnt->pev->euser3 == pOwner) pEnt->pev->health = -1;
+			break;
+		case REMOVE_BY_EUSER4:
+			if(pEnt->pev->euser4 == pOwner) pEnt->pev->health = -1;
+			break;
+		case REMOVE_BY_OWNER_EUSER1:
+			if(pEnt->pev->owner == pOwner || pEnt->pev->euser1 == pOwner)
+				pEnt->pev->health = -1;
+			break;
+		default:
+			return;
+		}
+	}
+}
+
+//-----------------------------------------------------------------------------
+// NeoTFSetEntKeyValue @ 0011310c
+//
+// Pushes one keyvalue at a live entity through the game DLL's own KeyValue
+// handler. The classname is copied into a local because KeyValueData wants a
+// writable char *.
+//-----------------------------------------------------------------------------
+void NeoTFSetEntKeyValue(edict_t *pEntity, char *pszKey, char *pszValue)
+{
+	KeyValueData	kvd;
+	char			tClassname[1024];
+
+	strncpy(tClassname, STRING(pEntity->v.classname), 0x3FF);
+	tClassname[1023] = 0;
+
+	kvd.szClassName = tClassname;
+	kvd.szKeyName = pszKey;
+	kvd.szValue = pszValue;
+	kvd.fHandled = 0;
+
+	m_DispatchKeyValue(pEntity, &kvd);
+}
+
+//-----------------------------------------------------------------------------
+// NTF_RANDOM_STRING @ 001138d4
+//
+// Builds a random lowercase string of iLength (clamped to 1..16) characters
+// out of the 26 eight-byte entries of the "a".."z" table @ 0x14597c.
+//
+// BUG (reproduced as far as C allows): the binary returns `lea eax,[ebp-0x150]`
+// at 00113949 -- a pointer to its own stack frame, dangling the moment it
+// returns. Every call site consumes it immediately in the next sprintf, which
+// is why it survives in practice. Evidently intended: a static buffer, which
+// is what it gets here, because a genuinely dangling return is not something
+// this port can reproduce meaningfully.
+//-----------------------------------------------------------------------------
+char *NTF_RANDOM_STRING(int iLength)
+{
+	static char		tString[128];
+	static char		szLetters[26][8] =
+	{
+		"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+		"n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"
+	};
+	int				i;
+
+	if(iLength > 16)
+		iLength = 16;
+	if(iLength <= 0)
+		iLength = 1;
+
+	tString[0] = 0;
+	for(i = iLength; i; i--)
+		strcat(tString, szLetters[RANDOM_LONG(0, 25)]);
+
+	return tString;
+}
+
+//-----------------------------------------------------------------------------
+// NeoTF_GiveNamedItem @ 000b0c74
+//
+// Spawns a weapon/item entity on top of the player and touches them with it.
+//-----------------------------------------------------------------------------
+void NeoTF_GiveNamedItem(edict_t *pEntity, const char *pszItem)
+{
+	edict_t	*pEnt;
+
+	pEnt = CREATE_NAMED_ENTITY(MAKE_STRING(pszItem));
+	if(!pEnt)
+		return;
+
+	pEnt->v.origin = pEntity->v.origin;
+	pEnt->v.spawnflags |= 0x40000000;		// "NeoTF made this" bit
+	m_DispatchSpawn(pEnt);
+	NEOFLAG(pEnt, 3);
+	m_DispatchTouch(pEnt, pEntity);
+}
+
+//-----------------------------------------------------------------------------
+// NTF_PrintConEntity @ 000eea5c
+//
+// Console-prints to one player. The binary reaches pev the long way round
+// (CBaseEntity::Instance(pEntity)->pev), which reduces to &pEntity->v.
+//-----------------------------------------------------------------------------
+void NTF_PrintConEntity(edict_t *pEntity, char *pszText)
+{
+	if(FNullEnt(pEntity) || pEntity->free)
+		return;
+	if(!FStrEq(STRING(pEntity->v.classname), "player"))
+		return;
+
+	ClientPrint(&pEntity->v, HUD_PRINTCONSOLE, pszText);
+}
+
+//-----------------------------------------------------------------------------
+// NeoTFTimeStamp @ 00112d30
+//
+// Returns a static buffer, unlike NTF_RANDOM_STRING -- IDA renders the
+// destination as a data symbol, not an ebp-relative slot.
+//-----------------------------------------------------------------------------
+char *NeoTFTimeStamp(void)
+{
+	static char	tString[512];
+	time_t		timer;
+
+	tString[0] = 0;
+	time(&timer);
+	sprintf(tString, "[NeoTF] Current date and time: %s\n", asctime(localtime(&timer)));
+	return tString;
+}
+
+//-----------------------------------------------------------------------------
+// NTF_ShowDate @ 00112d88
+//
+// neotf_serverdate / ntfsv_command neodate_all.
+//-----------------------------------------------------------------------------
+void NTF_ShowDate(edict_t *pEntity)
+{
+	char	tString[512];
+
+	if(FNullEnt(pEntity) || FStrEq(STRING(pEntity->v.netname), ""))
+		return;
+	if(!FStrEq(STRING(pEntity->v.classname), "player") || NeoTFIsPlayerBot(pEntity))
+		return;
+
+	tString[0] = 0;
+	sprintf(tString, "%s", NeoTFTimeStamp());
+
+	UTIL_ClientSpeak(pEntity, "fvox/bell._period.time_is_now");
+	NeoTFTalkEntity(pEntity, tString);
+	NTF_PrintConEntity(pEntity, tString);
+}
+
+//-----------------------------------------------------------------------------
+// NTF_ShowTimeleft @ 00112814
+//
+// neotf_timeleft / ntfsv_command neotime_all. Speaks the remaining time as a
+// vox sentence and puts the digits on the HUD.
+//-----------------------------------------------------------------------------
+void NTF_ShowTimeleft(edict_t *pEntity)
+{
+	hudtextparms_t	tHud;
+	char			tString[512];
+	char			tText[512];
+	int				iLeft;
+	int				iHours, iMins, iSecs;
+	bool			bHasLimit;
+
+	if(FNullEnt(pEntity) || FStrEq(STRING(pEntity->v.netname), ""))
+		return;
+	if(!FStrEq(STRING(pEntity->v.classname), "player") || NeoTFIsPlayerBot(pEntity))
+		return;
+
+	iLeft = (int)CVAR_GET_FLOAT("mp_timeleft");
+	bHasLimit = (CVAR_GET_FLOAT("mp_timelimit") != 0);
+
+	// Spoken first, from the raw second count, whether or not there is a
+	// timelimit -- so a limitless map still says something.
+	sprintf(tString, UTIL_FvoxGetTime(iLeft));
+	UTIL_ClientSpeak(pEntity, tString);
+
+	if(!bHasLimit)
+	{
+		// NOTE the binary only reaches "No Timelimit set." when the second
+		// count is ALSO under 24 hours; with no limit set and a huge
+		// mp_timeleft it falls through to the 24hr line instead.
+		if((unsigned int)iLeft < 86401)
+			sprintf(tText, " No Timelimit set.");
+		else
+			sprintf(tText, " Timeleft greater than 24hrs.");
+	}
+	else if((unsigned int)iLeft >= 86401)
+	{
+		sprintf(tText, " Timeleft greater than 24hrs.");
+	}
+	else
+	{
+		iHours = 0;
+		iMins = iLeft / 60;
+		iSecs = iLeft % 60;
+
+		if(iLeft / 3600)
+		{
+			iHours = iLeft / 3600;
+			iMins = (iLeft % 3600) / 60;
+			iSecs = (iLeft % 3600) % 60;
+		}
+
+		sprintf(tText, " Neo Timeleft %d h: %d m: %d s\n", iHours, iMins, iSecs);
+	}
+
+	tHud.x = -1;
+	tHud.y = -1;
+	tHud.effect = 0;
+	tHud.r1 = 255; tHud.g1 = 255; tHud.b1 = 255; tHud.a1 = 50;
+	tHud.r2 = 255; tHud.g2 = 255; tHud.b2 = 0;   tHud.a2 = 50;
+	tHud.fadeinTime = 2;
+	tHud.fadeoutTime = 2;
+	tHud.holdTime = 5;
+	tHud.fxTime = 0;
+	tHud.channel = 1;
+
+	// 1.9's UTIL_HudMessage takes a fourth int (0 here, 1 in NTF_PlayHLmp3);
+	// this tree's SDK copy is the three-argument form, so it is dropped.
+	UTIL_HudMessage(CBaseEntity::Instance(pEntity), tHud, tText);
+	NTF_PrintConEntity(pEntity, tText);
+}
+
+//-----------------------------------------------------------------------------
+// NTF_PlayHLmp3 @ 00115a4c
+//
+// Drives the client's "mp3" console command. iMode 1 = play, 2 = loop,
+// anything else = stop.
+//-----------------------------------------------------------------------------
+void NTF_PlayHLmp3(edict_t *pEntity, int iMode, int iTrack)
+{
+	hudtextparms_t	tHud;
+	char			tString[512];
+	char			*pszMode;
+
+	if(NeoTFIsPlayerBot(pEntity))
+		return;
+
+	if(iMode == 1)
+		pszMode = "play";
+	else if(iMode == 2)
+		pszMode = "loop";
+	else
+		pszMode = "stop";
+
+	if(!strcmp(pszMode, "stop") || !iTrack)
+	{
+		NeoTFExecClientCommand(pEntity, "mp3 stop;");
+		return;
+	}
+
+	if((unsigned int)(iTrack - 1) > 26)
+	{
+		NeoTFNoSpamTalkEntity(pEntity, "> ERROR: HL MP3 tracks are 1 to 27 in range.\n");
+		return;
+	}
+
+	tString[0] = 0;
+	sprintf(tString, "mp3 %s %s;", pszMode, szMP3List[2 * (iTrack - 1)]);
+	NeoTFExecClientCommand(pEntity, tString);
+
+	tString[0] = 0;
+	sprintf(tString, "Playing Track %d: \"%s\"\n", iTrack, szMP3List[2 * (iTrack - 1) + 1]);
+
+	tHud.x = -1;
+	tHud.y = 0.25;
+	tHud.effect = 0;
+	tHud.r1 = 255; tHud.g1 = 128; tHud.b1 = 0; tHud.a1 = 120;
+	tHud.r2 = 255; tHud.g2 = 128; tHud.b2 = 0; tHud.a2 = 128;
+	tHud.fadeinTime = 2;
+	tHud.fadeoutTime = 2;
+	tHud.holdTime = 4;
+	tHud.fxTime = 0;
+	tHud.channel = 1;
+
+	UTIL_HudMessage(CBaseEntity::Instance(pEntity), tHud, tString);
+	NTF_PrintConEntity(pEntity, tString);
+}
+
+//-----------------------------------------------------------------------------
+// NTF_GetHLmp3 @ 00115be0
+//
+// neotf_mp3 play|loop <track|random> | stop -- the per-player twin of
+// neotf_mp3_all. Dispatched from NeoTFClientCommand @ 000f765d, immediately
+// before NTF_MP3Playlist, under the same ntf_feature_hlmp3 gate.
+//
+// NOTE there is no NeoTFIsAuthorized() check anywhere in this one: the mp3
+// commands are open to every player, unlike neotf_mp3_all.
+//-----------------------------------------------------------------------------
+void NTF_GetHLmp3(edict_t *pEntity)
+{
+	int	iTrack;
+
+	if(!ComW("neotf_mp3") || Cmd_Argc() <= 1)
+		return;
+
+	NeoTFLogCommand(pEntity, "neotf_mp3");
+
+	if(FStrEq(Cmd_Argv(1), "play") && Cmd_Argc() == 3)
+	{
+		if(FStrEq(Cmd_Argv(2), "random") || FStrEq(Cmd_Argv(2), "RANDOM"))
+			iTrack = RANDOM_LONG(1, 27);
+		else
+			iTrack = strtol(Cmd_Argv(2), NULL, 10);
+		NTF_PlayHLmp3(pEntity, 1, iTrack);
+		return;
+	}
+
+	if(FStrEq(Cmd_Argv(1), "loop") && Cmd_Argc() == 3)
+	{
+		if(FStrEq(Cmd_Argv(2), "random") || FStrEq(Cmd_Argv(2), "RANDOM"))
+			iTrack = RANDOM_LONG(1, 27);
+		else
+			iTrack = strtol(Cmd_Argv(2), NULL, 10);
+		NTF_PlayHLmp3(pEntity, 2, iTrack);
+		return;
+	}
+
+	if(FStrEq(Cmd_Argv(1), "stop"))
+		NeoTFExecClientCommand(pEntity, "mp3 stop;");
+}
+
+//-----------------------------------------------------------------------------
+// UTIL_FvoxGetTime @ 0012d854
+//
+// Builds the vox sentence NTF_ShowTimeleft speaks. Anything outside 1 second
+// .. 24 hours collapses to a single blip. Returns a static buffer.
+//
+// UTIL_FvoxGetNumber caps at 199 (its entry guard is (unsigned)(n-1) <= 0xC6,
+// and the hundreds table's only word is "onehundred"). That is not reachable
+// from here for minutes or seconds, which this function always hands over
+// already reduced below 60 -- only the hours value can exceed that, so it
+// would take a timelimit above 200 HOURS to make any part of the sentence
+// blip. Consistent, not broken.
+//-----------------------------------------------------------------------------
+char *UTIL_FvoxGetTime(int iSeconds)
+{
+	static char	tSentence[512];
+	static char	tPart[256];
+	int			iHours, iMins, iSecs, iRemain;
+	bool		bHours, bMins;
+
+	tSentence[0] = 0;
+	tPart[0] = 0;
+
+	iRemain = iSeconds;
+	iHours  = iSeconds / 3600;
+	iMins   = iSeconds / 60;
+	iSecs   = iSeconds % 60;
+	bHours  = false;
+	bMins   = false;
+
+	if((unsigned int)(iSeconds - 1) > 86399)
+	{
+		sprintf(tSentence, "fvox/blip\n");
+		return tSentence;
+	}
+
+	strcpy(tSentence, "fvox/time_remaining._period.");
+
+	if(iHours)
+	{
+		sprintf(tPart, UTIL_FvoxGetNumber(iHours, true));
+		strcat(tSentence, tPart);
+		strcat(tSentence, ".hours");
+		iRemain = iSeconds % 3600;
+		bHours = true;
+		iMins = (iSeconds % 3600) / 60;
+		iSecs = (iSeconds % 3600) % 60;
+	}
+
+	if(iMins)
+	{
+		if(bHours)
+			strcat(tSentence, ".");
+		sprintf(tPart, UTIL_FvoxGetNumber(iMins, true));
+		strcat(tSentence, tPart);
+		strcat(tSentence, ".minutes");
+		bMins = true;
+		iSecs = iRemain % 60;
+	}
+
+	if(iSecs)
+	{
+		if(bHours || bMins)
+			strcat(tSentence, ".");
+		sprintf(tPart, UTIL_FvoxGetNumber(iSecs, true));
+		strcat(tSentence, tPart);
+		strcat(tSentence, ".seconds");
+	}
+
+	return tSentence;
+}
+
+//-----------------------------------------------------------------------------
+// NeoTFShowMenu @ 00111b1c
+//
+// The raw ShowMenu user message.
+//-----------------------------------------------------------------------------
+void NeoTFShowMenu(edict_t *pEntity, int iSlots, int iTime, int bNeedMore, char *pszText)
+{
+	char	tString[128];
+	int		iLen;
+
+	iLen = strlen(pszText);
+
+	if(iLen <= 191)
+	{
+		MESSAGE_BEGIN(MSG_ONE, ntfMsgIdShowMenu, NULL, pEntity);
+			WRITE_SHORT(iSlots);
+			WRITE_CHAR(iTime);
+			WRITE_BYTE(bNeedMore);
+			WRITE_STRING(pszText);
+		MESSAGE_END();
+		return;
+	}
+
+	sprintf(tString, "[NEOTF] Got %d bytes in NeoTFShowMenu. Max string length must be less than %d bytes.\n",
+		iLen, 192);
+	UTIL_LogPrintf(tString);
+
+	if(CVAR_GET_FLOAT("ntf_feature_devmode") > 1.0)
+		ClientPrint(&pEntity->v, HUD_PRINTTALK, tString);
+}
+
+//-----------------------------------------------------------------------------
+// NeoTFClearMenu @ 00111c8c
+//-----------------------------------------------------------------------------
+void NeoTFClearMenu(edict_t *pEntity)
+{
+	NeoTFShowMenu(pEntity, 0, 1, 0, "");
+}
+
+//-----------------------------------------------------------------------------
+// NeoTFTogglemenu @ 000ba60c
+//
+// Two independent blocks that both fall through, not an if/else:
+//
+//   togglemenu / specialmenu   -> the per-class action menu, EntBool.MenuA
+//   cammenu / admincammenu     -> the admincam view menu,    EntBool.MenuB
+//
+// Opening the class menu force-closes the admincam menu first, but not the
+// other way round -- the admincam block refuses while MenuA is open and just
+// shuts MenuA instead. Both are refused while dead or on SPECTATOR.
+//
+// The slot mask handed to NeoTFShowMenu is a bitfield of the digits that are
+// live: 7 = 1..3, 15 = 1..4, 31 = 1..5, 63 = 1..6, 511 = 1..9.
+//-----------------------------------------------------------------------------
+void NeoTFTogglemenu(edict_t *pEntity)
+{
+	char	tMenu[1024];
+	char	tString[256];
+	bool	bOldRemotes;
+	int		i;
+
+	bOldRemotes = (CVAR_GET_FLOAT("ntf_old_remotes") != 0);
+
+	if((ComW("togglemenu") || ComW("specialmenu"))
+		&& Cmd_Argc() == 1 && !pEntity->v.deadflag
+		&& !FStrEq(NeoTFGetTeamName(pEntity->v.team), "SPECTATOR"))
+	{
+		i = ENTINDEX(pEntity);
+
+		// An open admincam menu always loses to the class menu.
+		if(EntBool[i].MenuB)
+		{
+			NeoTFClearMenu(pEntity);
+			EntBool[i].MenuB = 0;
+			NeoTFLogTriggerCommand(pEntity, "admincam_menu_off", pEntity);
+		}
+
+		if(EntBool[i].MenuA)
+		{
+			NeoTFClearMenu(pEntity);
+			EntBool[ENTINDEX(pEntity)].MenuA = 0;
+			NeoTFLogCommand(pEntity, "togglemenu_off");
+		}
+		else
+		{
+			int iSlots = 0;
+			bool bShow = true;
+
+			switch(pEntity->v.playerclass)
+			{
+			case CLASS_SCOUT:
+				NeoTFLogCommand(pEntity, "scout_togglemenu_on");
+				strcpy(tMenu, "NeoTF Scout Menu\n\n");
+				strcat(tMenu, "1. Activate Radar\n");
+				strcat(tMenu, "2. Activate Ring of Shadows\n");
+				if(UTIL_FindEntityByOwner(pEntity, REMOVE_BY_OWNER_EUSER1, "ntf_teleporter"))
+					strcat(tMenu, "3. Warpjump to Disk\n");
+				else
+					strcat(tMenu, "3. Build Teleport Disk\n");
+				strcat(tMenu, "4. Detonate Teleport Disk\n");
+				if(UTIL_FindEntityByOwner(pEntity, REMOVE_BY_OWNER_EUSER1, "ntf_mortarmarker"))
+					strcat(tMenu, "5. Call Mortar Strike.\n");
+				else
+					strcat(tMenu, "5. Build Mortarmarker.\n");
+				strcat(tMenu, "6. Detonate Mortarmarker.\n");
+				iSlots = 63;
+				break;
+
+			case CLASS_SNIPER:
+				NeoTFLogCommand(pEntity, "sniper_togglemenu_on");
+				strcpy(tMenu, "NeoTF Sniper Menu\n\n");
+				strcat(tMenu, "1. Build Anti-Missile Launcher\n");
+				strcat(tMenu, "2. Launch Laser Rocket\n");
+				strcat(tMenu, "3. Build/Dismantle Beam Ladder\n");
+				strcat(tMenu, "4. Detonate AM Launcher\n");
+				strcat(tMenu, "5. Detonate Beam Ladder\n");
+				strcat(tMenu, "6. Toss unprimed Flashgren\n");
+				iSlots = 63;
+				break;
+
+			case CLASS_SOLDIER:
+				NeoTFLogCommand(pEntity, "soldier_togglemenu_on");
+				strcpy(tMenu, "NeoTF Soldier Menu\n\n");
+				if(UTIL_FindEntityByOwner(pEntity, REMOVE_BY_OWNER_EUSER1, "ntf_samlauncher"))
+					strcat(tMenu, "1. SAM Launcher Health\n");
+				else
+					strcat(tMenu, "1. Build SAM Launcher\n");
+				strcat(tMenu, "2. Detonate SAM\n");
+
+				if(bOldRemotes)
+				{
+					strcat(tMenu, "3. Launch Remote\n");
+					strcat(tMenu, "4. Destroy Remote\n");
+					strcat(tMenu, "5. Set Tripmine\n");
+					iSlots = 31;
+					break;
+				}
+
+				// "Aircaft" is the binary's own spelling.
+				if(UTIL_FindEntityByOwner(pEntity, REMOVE_BY_OWNER, "ntf_reconremote"))
+					strcat(tMenu, "3. Launch Missile\n");
+				else
+					strcat(tMenu, "3. Launch Aircaft\n");
+				strcat(tMenu, "4. Destroy Remote\n");
+				if(UTIL_FindEntityByOwner(pEntity, REMOVE_BY_OWNER, "ntf_reconremote"))
+					strcat(tMenu, "5. Drop a Bomb\n");
+				else
+					strcat(tMenu, "5. Set Tripmine\n");
+				strcat(tMenu, "6. Call for Upgrade\n");
+				strcat(tMenu, "7. Togglehover\n");
+				strcat(tMenu, "8. Toggleview\n");
+				strcat(tMenu, "9. Toggleboost\n");
+
+				// The soldier menu is the only one long enough to be worth
+				// measuring against NeoTFShowMenu's 192-byte ceiling.
+				if((int)CVAR_GET_FLOAT("ntf_feature_devmode") > 1)
+				{
+					sprintf(tString, "> Got %d bytes. Max string length must be less than %d.\n",
+						strlen(tMenu) + 1, 192);
+					ClientPrint(&pEntity->v, HUD_PRINTTALK, tString);
+				}
+				iSlots = 511;
+				break;
+
+			case CLASS_DEMOMAN:
+				NeoTFLogCommand(pEntity, "demoman_togglemenu_on");
+				strcpy(tMenu, "NeoTF Demoman Menu\n\n");
+				strcat(tMenu, "1. Deploy Land Mine\n");
+				strcat(tMenu, "2. Deploy Sensor Mine\n");
+				strcat(tMenu, "3. Detonate all Mines\n");
+				strcat(tMenu, "4. Toss SaberDisc\n");
+				if(UTIL_FindEntityByOwner(pEntity, REMOVE_BY_OWNER_EUSER1, "ntf_mortarmarker"))
+					strcat(tMenu, "5. Call Mortar Strike.\n");
+				else
+					strcat(tMenu, "5. Build Mortarmarker.\n");
+				strcat(tMenu, "6. Detonate Mortarmarker.\n");
+				iSlots = 63;
+				break;
+
+			case CLASS_MEDIC:
+				NeoTFLogCommand(pEntity, "medic_togglemenu_on");
+				strcpy(tMenu, "NeoTF Medic Menu\n\n");
+				strcat(tMenu, "1. Deploy Anti-Gren Pod\n");
+				strcat(tMenu, "2. Detonate Anti-Gren Pod\n");
+				strcat(tMenu, "3. Spawn a Snark\n");
+				strcat(tMenu, "4. Detonate Snarks\n");
+				if(UTIL_FindEntityByOwner(pEntity, REMOVE_BY_OWNER_EUSER1, "ntf_mortarmarker"))
+					strcat(tMenu, "5. Call Mortar Strike.\n");
+				else
+					strcat(tMenu, "5. Build Mortarmarker.\n");
+				strcat(tMenu, "6. Detonate Mortarmarker.\n");
+				iSlots = 63;
+				break;
+
+			case CLASS_HWGUY:
+				NeoTFLogCommand(pEntity, "hwguy_togglemenu_on");
+				strcpy(tMenu, "NeoTF HWGuy Menu\n\n");
+				strcat(tMenu, "1. Deploy Mortar\n");
+				strcat(tMenu, "2. Detonate Mortar\n");
+				strcat(tMenu, "3. Deploy Airpod\n");
+				strcat(tMenu, "4. Destroy Airpod\n");
+				strcat(tMenu, "5. Toss PowerUp\n");
+				iSlots = 31;
+				break;
+
+			case CLASS_PYRO:
+				NeoTFLogCommand(pEntity, "pyro_togglemenu_on");
+				strcpy(tMenu, "NeoTF Pyro Menu\n\n");
+				strcat(tMenu, "1. Jetpack Boost\n");
+				strcat(tMenu, "2. Activate Freeze (Point at Enemy first!) \n");
+				if(UTIL_FindEntityByOwner(pEntity, REMOVE_BY_OWNER_EUSER1, "ntf_mortarmarker"))
+					strcat(tMenu, "3. Call Mortar Strike.\n");
+				else
+					strcat(tMenu, "3. Build Mortarmarker.\n");
+				strcat(tMenu, "4. Detonate Mortarmarker.\n");
+				iSlots = 15;
+				break;
+
+			case CLASS_SPY:
+				NeoTFLogCommand(pEntity, "spy_togglemenu_on");
+				strcpy(tMenu, "NeoTF Spy Menu\n\n");
+				strcat(tMenu, "1. Call Airstrike (Point at sky first!)\n");
+				strcat(tMenu, "2. Deploy Hoverboard\n");
+				strcat(tMenu, "3. Destroy Hoverboard\n");
+				iSlots = 7;
+				break;
+
+			case CLASS_ENGINEER:
+				NeoTFLogCommand(pEntity, "engineer_togglemenu_on");
+				strcpy(tMenu, "NeoTF Engineer Menu\n\n");
+				strcat(tMenu, "1. Build MultiGun\n");
+				strcat(tMenu, "2. Build MG/Check health\n");
+				strcat(tMenu, "3. Build/Dismantle BouncePad\n");
+				strcat(tMenu, "4. Detonate MultiGun(s)\n");
+				strcat(tMenu, "5. Detonate BouncePad\n");
+				strcat(tMenu, "6. Call for Upgrade\n");
+				iSlots = 63;
+				break;
+
+			default:
+				// Civilian and class 0 get no menu at all, and crucially
+				// MenuA is NOT set, so the next togglemenu tries again.
+				bShow = false;
+				break;
+			}
+
+			if(bShow)
+			{
+				NeoTFShowMenu(pEntity, iSlots, -1, 0, tMenu);
+				EntBool[ENTINDEX(pEntity)].MenuA = 1;
+			}
+		}
+	}
+
+	// ---- admincam view menu, falls through from the block above ----
+	if((ComW("cammenu") || ComW("admincammenu"))
+		&& Cmd_Argc() == 1 && !pEntity->v.deadflag
+		&& !FStrEq(NeoTFGetTeamName(pEntity->v.team), "SPECTATOR"))
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_LLAMACTRL))
+			return;
+
+		if(!UTIL_FindEntityByOwner(pEntity, REMOVE_BY_OWNER, "ntf_admincam"))
+		{
+			ClientPrint(&pEntity->v, HUD_PRINTTALK,
+				"> ERROR: You need to activate an admincam first.");
+			return;
+		}
+
+		i = ENTINDEX(pEntity);
+
+		if(EntBool[i].MenuA)
+		{
+			ClientPrint(&pEntity->v, HUD_PRINTTALK,
+				"> ERROR: You already have an open menu, closing it..");
+			NeoTFClearMenu(pEntity);
+			EntBool[ENTINDEX(pEntity)].MenuA = 0;
+			return;
+		}
+
+		if(EntBool[i].MenuB)
+		{
+			NeoTFClearMenu(pEntity);
+			EntBool[ENTINDEX(pEntity)].MenuB = 0;
+			NeoTFLogCommand(pEntity, "admincam_menu_off");
+			return;
+		}
+
+		NeoTFLogCommand(pEntity, "admincam_menu_on");
+		strcpy(tString, "NeoTF Admin Camera Menu\n\n");
+		strcat(tString, "1. Eve level View\n");		// "Eve" is the binary's
+		strcat(tString, "2. Overhead View\n");
+		strcat(tString, "3. Origin View\n");
+		strcat(tString, "4. Third Person Offset View\n");
+		strcat(tString, "5. Toggle Camera Views\n");
+		strcat(tString, "6. Deactivate AdminCam\n");
+		NeoTFShowMenu(pEntity, 63, -1, 0, tString);
+		EntBool[ENTINDEX(pEntity)].MenuB = 1;
+	}
+}
+
+//-----------------------------------------------------------------------------
+// NeoTFReloadMOTD @ 000ba458
+//
+// Re-sends the real MOTD (and the hostname) to one player. NTF_MP3Playlist
+// calls it to put the panel back after the playlist has been shown; the
+// paging loop below is where NTF_MP3Playlist's copy came from, including the
+// FREE_FILE -- which is correct HERE, because the buffer really did come out
+// of LOAD_FILE_FOR_ME.
+//-----------------------------------------------------------------------------
+void NeoTFReloadMOTD(edict_t *pEntity)
+{
+	char	*pFile;
+	char	*p;
+	char	tChunk[64];
+	int		iLength;
+	int		iSent;
+
+	iSent = 0;
+	iLength = 0;
+	pFile = (char *)LOAD_FILE_FOR_ME((char *)CVAR_GET_STRING("motdfile"), &iLength);
+	p = pFile;
+
+	MESSAGE_BEGIN(MSG_ONE, ntfMsgIdServerName, NULL, pEntity);
+		WRITE_STRING(CVAR_GET_STRING("hostname"));
+	MESSAGE_END();
+
+	if(pFile && *pFile)
+	{
+		do
+		{
+			if(strlen(p) > 0x3B)
+			{
+				strncpy(tChunk, p, 0x3C);
+				tChunk[60] = 0;
+			}
+			else
+			{
+				strcpy(tChunk, p);
+			}
+
+			iSent += strlen(tChunk);
+			if(iSent > 1535)
+				*p = 0;
+			else
+				p = pFile + iSent;
+
+			MESSAGE_BEGIN(MSG_ONE, ntfMsgIdMOTD, NULL, pEntity);
+				WRITE_BYTE(*p == 0);
+				WRITE_STRING(tChunk);
+			MESSAGE_END();
+		}
+		while(p && *p && iSent <= 1535);
+	}
+
+	FREE_FILE(pFile);
+}
+
+
+//=============================================================================
 //  STATIC TABLES
 //
 //  Both of these live in .data in the binary and are read by code that is not
@@ -966,6 +2048,843 @@ void NTF_SetTouchITG(edict_t *pEntity, const infotfgoal_t &itg, bool bKillMe)
 
 	if(bKillMe)
 		pEnt->v.flags |= FL_KILLME;
+}
+
+//-----------------------------------------------------------------------------
+// NTF_SpawnAmmoPack @ 000df260
+//
+// The general ammopack: an info_tfgoal wearing the backpack model that
+// restocks whatever the caller asked for. Every argument is re-clamped here
+// even when the caller already clamped it.
+//-----------------------------------------------------------------------------
+edict_t *NTF_SpawnAmmoPack(edict_t *pEntity, const Vector &vecOrigin,
+                           const Vector &vecAngles, int iHealth, int iArmor,
+                           int iGren1, int iGren2, bool bDetpack, int iShells,
+                           int iCells, int iNails, int iRockets, int iTeam,
+                           int iDelay)
+{
+	infotfgoal_t	itg;
+	edict_t			*pEnt;
+	bool			bGrens;
+
+	iHealth  = (int)NTF_SetInputLimits((float)iHealth,  -100, 100);
+	iArmor   = (int)NTF_SetInputLimits((float)iArmor,   -300, 300);
+	iGren1   = (int)NTF_SetInputLimits((float)iGren1,   -4, 4);
+	iGren2   = (int)NTF_SetInputLimits((float)iGren2,   -4, 4);
+	bDetpack = (int)NTF_SetInputLimits((float)bDetpack, 0, 1) != 0;
+	iShells  = (int)NTF_SetInputLimits((float)iShells,  -200, 200);
+	iCells   = (int)NTF_SetInputLimits((float)iCells,   -200, 200);
+	iNails   = (int)NTF_SetInputLimits((float)iNails,   -200, 200);
+	iRockets = (int)NTF_SetInputLimits((float)iRockets, -50, 50);
+	iTeam    = (int)NTF_SetInputLimits((float)iTeam,    0, 4);
+	iDelay   = (int)NTF_SetInputLimits((float)iDelay,   10, 3600);
+
+	bGrens = true;
+	if(!iGren1)
+		bGrens = (iGren2 != 0);
+
+	NTF_Init_ITG(&itg);
+	itg.armortype = 0.8f;
+	strcpy(itg.netname, "ntf_ammopack");
+	itg.wait = (float)iDelay;
+	strcpy(itg.noise, "weapons/scock1.wav");
+	itg.health = (float)iHealth;
+	itg.armorvalue = iArmor;
+	itg.armorclass = 2;
+	itg.ammo_shells = iShells;
+	itg.ammo_nails = iNails;
+	itg.ammo_rockets = iRockets;
+	itg.ammo_cells = iCells;
+	itg.ammo_medikit = 20;
+	itg.ammo_detpack = (unsigned char)bDetpack;
+	itg.no_grenades_1 = iGren1;
+	itg.no_grenades_2 = iGren2;
+	itg.goal_activation = 1;
+	itg.goal_effects = 1;
+
+	if(bGrens)
+		strcpy(itg.message, "NeoTF: Restocking grenades");
+	else
+		strcpy(itg.message, "NeoTF: Get Ta Fraggin'");
+
+	pEnt = CREATE_NAMED_ENTITY(MAKE_STRING("info_tfgoal"));
+	NTF_Set_ITG_KeyVal(pEnt, itg);
+
+	// BUG (reproduced): the key really is the three-character string "mdl"
+	// @ 0x140b6e, so TFC never sees it and the pack keeps whatever model
+	// info_tfgoal defaults to. Evidently intended: "model".
+	NeoTFSetEntKeyValue(pEnt, "mdl", "models/backpack.mdl");
+	NeoTFSetEntKeyValue(pEnt, "deathtype", "neotf");
+	NeoTFSetEntKeyValue(pEnt, "owned_by", UTIL_dtos1(iTeam));
+	NeoTFSetEntKeyValue(pEnt, "team_no", UTIL_dtos1(iTeam));
+	m_DispatchSpawn(pEnt);
+
+	if(pEntity)
+	{
+		pEnt->v.euser1 = pEntity;
+		NeoTFLogCommand(pEntity, "ntf_spawned_ammopack");
+	}
+	else
+	{
+		// Console-spawned packs are owned by worldspawn.
+		pEnt->v.euser1 = INDEXENT(0);
+		NTF_ServerLogCommand(NULL, "ntf_spawned_ammopack");
+	}
+
+	pEnt->v.angles = vecAngles;
+	pEnt->v.origin = vecOrigin;
+	UTIL_SetSize(&pEnt->v, Vector(-8, -8, 0), Vector(8, 8, 16));
+	NEOFLAG(pEnt, 3);
+	pEnt->v.rendercolor = Vector(0, 24, 0);
+	return pEnt;
+}
+
+//-----------------------------------------------------------------------------
+// NTF_SpawnAmmopack @ 000df00c
+//
+// The neotf_ammopack command's thin wrapper: drops a fixed 50/50/50/50 pack
+// 40 units above the admin, facing their yaw. Note the second authorisation
+// check -- NeoTF_AdminCommands has already tested AUTH_MAPENT for the command
+// word, and this one is AUTH_FUN.
+//-----------------------------------------------------------------------------
+void NTF_SpawnAmmopack(edict_t *pEntity, int iHealth, int iArmor, int iGren1,
+                       int iGren2, bool bDetpack)
+{
+	edict_t	*pEnt;
+	Vector	vecOrigin;
+	Vector	vecAngles;
+
+	if(!NeoTFIsAuthorized(pEntity, AUTH_FUN))
+		return;
+
+	iHealth  = (int)NTF_SetInputLimits((float)iHealth,  0, 100);
+	iArmor   = (int)NTF_SetInputLimits((float)iArmor,   0, 300);
+	iGren1   = (int)NTF_SetInputLimits((float)iGren1,   0, 4);
+	iGren2   = (int)NTF_SetInputLimits((float)iGren2,   0, 4);
+	bDetpack = (int)NTF_SetInputLimits((float)bDetpack, 0, 1) != 0;
+
+	vecOrigin = pEntity->v.origin + Vector(0, 0, 40);
+	vecAngles = Vector(0, pEntity->v.v_angle.y, 0);
+
+	pEnt = NTF_SpawnAmmoPack(pEntity, vecOrigin, vecAngles, iHealth, iArmor,
+		iGren1, iGren2, bDetpack, 50, 50, 50, 50, 0, 10);
+	if(!pEnt)
+		return;
+
+	pEnt->v.renderamt = 255;
+	pEnt->v.rendermode = 8;		// out of range for kRender*; verbatim
+	pEnt->v.renderfx = kRenderFxPulseFastWide;
+	UTIL_SetSize(&pEnt->v, Vector(-8, -8, 0), Vector(8, 8, 16));
+	NEOFLAG(pEnt, 3);
+}
+
+//-----------------------------------------------------------------------------
+// NTF_ItemCreate @ 000ddc58
+//
+// The five timed pickups (quad / invul / invis / airtank / antidote). All are
+// info_tfgoals wearing the HEV-suit model; the per-item table below is the
+// switch at the head of the function.
+//
+// NOTE the whole switch runs BEFORE the pEnt null check in the binary, so the
+// airtank arm writes pev->radsuit_finished through a possibly-null pointer.
+// Reproduced.
+//-----------------------------------------------------------------------------
+edict_t *NTF_ItemCreate(edict_t *pOwner, NTF_ITEM eItem, const Vector &vecOrigin,
+                        const Vector &vecAngles, int iTeam, float flDuration,
+                        float flRespawn, bool bOnFloor)
+{
+	infotfgoal_t	itg;
+	edict_t			*pEnt;
+	Vector			vecColor;
+	Vector			vecSpot;
+	char			*pszNetname;
+	char			*pszLog;
+	char			tString[256];
+	int				iGoalResult;
+	int				iMinRespawn;
+
+	pEnt = CREATE_NAMED_ENTITY(MAKE_STRING("info_tfgoal"));
+
+	iGoalResult = 16;
+	iMinRespawn = 30;
+	vecColor = g_vecZero;
+	NTF_Init_ITG(&itg);
+
+	switch(eItem)
+	{
+	case NTF_ITEM_QUAD:
+		pszNetname = "ntf_item_quad";
+		pszLog = "ntf_spawned_item_quad";
+		strcpy(itg.message, "You've got QUAD!!!\n");
+		strcpy(itg.AP_speak, "you have quantum damage");
+		strcpy(itg.noise, "items/damage.wav");
+		itg.super_damage_finished = (float)(int)NTF_SetInputLimits(flDuration, 5, 30);
+		vecColor = Vector(128, 128, 128);
+		NeoTFSetEntKeyValue(pEnt, "n_b", "%s has Quad damage!!!\n");
+		break;
+
+	case NTF_ITEM_INVUL:
+		pszNetname = "ntf_item_invul";
+		pszLog = "ntf_spawned_item_invul";
+		strcpy(itg.message, "You are Invulnerable!!!\n");
+		strcpy(itg.AP_speak, "you have superconducting(e30) health");
+		strcpy(itg.noise, "items/protect.wav");
+		itg.invincible_finished = (float)(int)NTF_SetInputLimits(flDuration, 5, 30);
+		vecColor = Vector(128, 128, 0);
+		NeoTFSetEntKeyValue(pEnt, "n_b", "%s is Invulnerable!!!\n");
+		break;
+
+	case NTF_ITEM_INVIS:
+		pszNetname = "ntf_item_invis";
+		pszLog = "ntf_spawned_item_invis";
+		strcpy(itg.message, "You're Invisible to SG's !!!\n");
+		strcpy(itg.AP_speak, "you are in victor(e18) is six(e30) been(e22) hostile(s70)");
+		strcpy(itg.noise, "items/inv1.wav");
+		itg.invisible_finished = (float)(int)NTF_SetInputLimits(flDuration, 5, 30);
+		vecColor = Vector(128, 0, 128);
+		NeoTFSetEntKeyValue(pEnt, "n_b", "%s is Invisible!!!\n");
+		break;
+
+	case NTF_ITEM_AIRTANK:
+		pszNetname = "ntf_item_airtank";
+		pszLog = "ntf_spawned_item_airtank";
+		strcpy(itg.message, "You have an Airtank!!!\n");
+		strcpy(itg.noise, "items/airtank1.wav");
+		iGoalResult = 0;
+		vecColor = Vector(0, 0, 128);
+		// The airtank has no ITG timer -- the duration goes straight onto the
+		// goal entity's own radsuit_finished. See the null-deref note above.
+		pEnt->v.radsuit_finished = (float)(int)NTF_SetInputLimits(flDuration, 5, 60);
+		NeoTFSetEntKeyValue(pEnt, "n_b", "%s has an Airtank.\n");
+		break;
+
+	case NTF_ITEM_ANTIDOTE:
+		pszNetname = "ntf_item_antidote";
+		pszLog = "ntf_spawned_item_antidote";
+		strcpy(itg.message, "You are Cured!!!\n");
+		strcpy(itg.AP_speak, "you have been kill(e30) your denied(e15)");
+		strcpy(itg.noise, "items/medshot4.wav");
+		iMinRespawn = 5;
+		itg.health = (float)(int)NTF_SetInputLimits(flDuration, 0, 100);
+		itg.invincible_finished = 5;	// TFC clears an infection on invuln
+		vecColor = Vector(128, 0, 0);
+		NeoTFSetEntKeyValue(pEnt, "n_b", "%s has been Cured!!!\n");
+		break;
+
+	default:
+		pszNetname = "";
+		pszLog = "";
+		pEnt = NULL;
+		break;
+	}
+
+	if(FNullEnt(pEnt))
+		return NULL;
+
+	if(pOwner)
+	{
+		pEnt->v.euser1 = pOwner;
+		NeoTFLogCommand(pOwner, pszLog);
+	}
+	else
+	{
+		pEnt->v.euser1 = INDEXENT(0);
+		NTF_ServerLogCommand(NULL, pszLog);
+	}
+
+	iTeam = (int)NTF_SetInputLimits((float)iTeam, 0, 4);
+	flRespawn = NTF_SetInputLimits(flRespawn, (float)iMinRespawn, 300);
+
+	vecSpot = vecOrigin;
+	if(bOnFloor)
+		vecSpot.z = UTIL_FloorZ(vecOrigin);
+
+	itg.goal_activation = 1;
+	itg.goal_effects = 1;
+	itg.goal_result = iGoalResult;
+	itg.wait = (float)(int)flRespawn;
+
+	NTF_Set_ITG_KeyVal(pEnt, itg);
+
+	pEnt->v.netname = MAKE_STRING(pszNetname);
+	pEnt->v.angles = vecAngles;
+	pEnt->v.velocity = g_vecZero;
+	pEnt->v.team = iTeam;
+	NeoTFSetEntKeyValue(pEnt, "owned_by", UTIL_dtos1(iTeam));
+	NeoTFSetEntKeyValue(pEnt, "team_no", UTIL_dtos1(iTeam));
+	NeoTFSetEntKeyValue(pEnt, "origin", UTIL_VecToString(vecSpot));
+	NeoTFSetEntKeyValue(pEnt, "model", "models/w_suit.mdl");
+	m_DispatchSpawn(pEnt);
+
+	UTIL_SetSize(&pEnt->v, Vector(-8, -8, -16), Vector(8, 8, 16));
+	pEnt->v.renderamt = 48;
+	pEnt->v.rendermode = kRenderNormal;
+	pEnt->v.renderfx = kRenderFxGlowShell;
+	pEnt->v.rendercolor = vecColor;
+	NEOFLAG(pEnt, 3);
+
+	pEnt->v.origin = vecSpot;
+	UTIL_SetOrigin(&pEnt->v, pEnt->v.origin);
+	pEnt->v.frame = 0;
+	pEnt->v.framerate = 0;
+
+	if((int)CVAR_GET_FLOAT("ntf_feature_devmode") > 1)
+	{
+		tString[0] = 0;
+		sprintf(tString, "[NEOTF] NTF_ITEM#%d, CREATE_ITEM()\n", ENTINDEX(pEnt));
+		SERVER_PRINT(tString);
+		UTIL_LogPrintf(tString);
+	}
+
+	return pEnt;
+}
+
+//-----------------------------------------------------------------------------
+// NTF_MapWeapon @ 000dce84
+//
+// A single dropped TFC weapon, spinning on the spot. Runs on its own think
+// (NTF_MapWeaponThink @ 000dd314, not ported) via nextthink + classname
+// "ntf_item_weapon".
+//-----------------------------------------------------------------------------
+edict_t *NTF_MapWeapon(edict_t *pOwner, const Vector &vecOrigin,
+                       const Vector &vecAngles, int iTeam, int iWeapon,
+                       float flRespawn)
+{
+	edict_t	*pEnt;
+	char	*pszWeapon;
+	char	*pszModel;
+	char	tString[256];
+	int		iIndex;
+
+	pEnt = CREATE_NAMED_ENTITY(MAKE_STRING("info_target"));
+	if(FNullEnt(pEnt))
+		return NULL;
+
+	pEnt->v.origin = vecOrigin;
+
+	iIndex = (int)NTF_SetInputLimits((float)iWeapon, 1, 18);
+	iTeam  = (int)NTF_SetInputLimits((float)iTeam, 0, 4);
+
+	// The clamped respawn is computed and thrown away -- pev->fuser1 below
+	// gets the RAW flRespawn. Reproduced; evidently intended to be assigned.
+	NTF_SetInputLimits(flRespawn, 10, 300);
+
+	switch(iIndex)
+	{
+	case  1: pszWeapon = "tf_weapon_medikit";      pszModel = "models/p_medkit.mdl";       break;
+	case  2: pszWeapon = "tf_weapon_spanner";      pszModel = "models/p_spanner.mdl";      break;
+	case  4: pszWeapon = "tf_weapon_sniperrifle";  pszModel = "models/p_sniper.mdl";       break;
+	case  5: pszWeapon = "tf_weapon_autorifle";    pszModel = "models/p_sniper2.mdl";      break;
+	case  6: pszWeapon = "tf_weapon_shotgun";      pszModel = "models/p_smallshotgun.mdl"; break;
+	case  7: pszWeapon = "tf_weapon_supershotgun"; pszModel = "models/p_shotgun.mdl";      break;
+	case  8: pszWeapon = "tf_weapon_ng";           pszModel = "models/p_nailgun.mdl";      break;
+	case  9: pszWeapon = "tf_weapon_superng";      pszModel = "models/p_snailgun.mdl";     break;
+	case 10: pszWeapon = "tf_weapon_gl";           pszModel = "models/p_glauncher2.mdl";   break;
+	case 11: pszWeapon = "tf_weapon_flamethrower"; pszModel = "models/p_egon.mdl";         break;
+	case 12: pszWeapon = "tf_weapon_rpg";          pszModel = "models/p_rpg.mdl";          break;
+	case 13: pszWeapon = "tf_weapon_ic";           pszModel = "models/p_rpg2.mdl";         break;
+	case 14: pszWeapon = "tf_weapon_ac";           pszModel = "models/p_mini2.mdl";        break;
+	case 15: pszWeapon = "tf_weapon_tranq";        pszModel = "models/p_spygun.mdl";       break;
+	case 16: pszWeapon = "tf_weapon_railgun";      pszModel = "models/p_9mmhandgun.mdl";   break;
+	case 17: pszWeapon = "tf_weapon_pl";           pszModel = "models/p_glauncher.mdl";    break;
+	case 18: pszWeapon = "tf_weapon_knife";        pszModel = "models/p_knife.mdl";        break;
+	// Case 3 falls in here with everything else -- the axe is the default.
+	default: pszWeapon = "tf_weapon_axe";          pszModel = "models/w_crowbar.mdl";      break;
+	}
+
+	m_DispatchSpawn(pEnt);
+	pEnt->v.solid = SOLID_TRIGGER;
+	pEnt->v.movetype = MOVETYPE_NOCLIP;
+	SET_MODEL(pEnt, pszModel);
+	UTIL_SetSize(&pEnt->v, Vector(-16, -16, 0), Vector(16, 16, 16));
+	UTIL_SetOrigin(&pEnt->v, vecOrigin);
+	UTIL_MakeVectors(vecAngles);
+
+	pEnt->v.euser1 = pOwner ? pOwner : INDEXENT(0);
+	pEnt->v.team = iTeam;
+	pEnt->v.max_health = 1000000;
+	pEnt->v.health = 1000000;
+	pEnt->v.takedamage = DAMAGE_NO;
+	pEnt->v.angles = vecAngles;
+	pEnt->v.weapons = iWeapon;			// the RAW id, not the clamped one
+	pEnt->v.velocity = g_vecZero;
+	pEnt->v.avelocity = Vector(0, 90, 0);
+	pEnt->v.classname = MAKE_STRING("ntf_item_weapon");
+	pEnt->v.netname = MAKE_STRING(pszWeapon);
+	pEnt->v.fuser1 = flRespawn;
+	NEOFLAG(pEnt, 7);
+	pEnt->v.effects |= EF_NODRAW;
+	pEnt->v.nextthink = gpGlobals->time + RANDOM_FLOAT(1.1, 1.5);
+
+	if((int)CVAR_GET_FLOAT("ntf_feature_devmode") > 1)
+	{
+		tString[0] = 0;
+		sprintf(tString, "[NEOTF] ITEM_WEAPON#%d, CREATE_WEAPON()\n", ENTINDEX(pEnt));
+		UTIL_LogPrintf(tString);
+	}
+
+	return pEnt;
+}
+
+//-----------------------------------------------------------------------------
+// NTF_MapWeaponThink @ 000dd314
+//
+// Runs on the dropped weapon every 1.1..2.4 seconds. While the weapon is
+// visible it just spins; the tick after it was taken it un-hides itself,
+// stops spinning and plays the recharge sound. Returns false on the tick it
+// marks itself for removal.
+//-----------------------------------------------------------------------------
+bool NTF_MapWeaponThink(edict_t *pEntity)
+{
+	if(pEntity->v.health <= 999990)
+	{
+		pEntity->v.flags |= FL_KILLME;
+		return false;
+	}
+
+	if(!(pEntity->v.effects & EF_NODRAW))
+	{
+		pEntity->v.avelocity.x = 0;
+		pEntity->v.avelocity.y = 180;
+	}
+	else
+	{
+		EMIT_SOUND_DYN2(pEntity, CHAN_WEAPON, "items/suitchargeok1.wav", 1.0, 0.8f, 0, 150);
+
+		// The binary masks only the LOW byte: (effects & 0x7D) | 2, i.e.
+		// clear EF_NODRAW and EF_MUZZLEFLASH, then set EF_MUZZLEFLASH.
+		// Bits 8..31 are untouched.
+		pEntity->v.effects = (pEntity->v.effects & ~0x82) | EF_MUZZLEFLASH;
+		pEntity->v.avelocity.x = 0;
+		pEntity->v.avelocity.y = 0;
+	}
+
+	pEntity->v.avelocity.z = 0;
+	pEntity->v.nextthink = gpGlobals->time + RANDOM_FLOAT(1.1, 2.4);
+	return true;
+}
+
+//-----------------------------------------------------------------------------
+// NTF_MapWeaponTouch @ 000dd41c
+//
+// Hands the weapon over and hides the pickup for pev->fuser1 seconds.
+// Returns false only when the weapon was actually given.
+//-----------------------------------------------------------------------------
+bool NTF_MapWeaponTouch(edict_t *pEntity, edict_t *pOther)
+{
+	char	*pszWeapon;
+	char	tString[256];
+
+	if(!NeoTFIsPlayer(pOther) || pOther->v.deadflag || !pOther->v.playerclass
+		|| !pOther->v.team || (pEntity->v.effects & EF_NODRAW))
+		return true;
+
+	// A team-owned pickup only answers to its own team; NeoTFGetIFF returning
+	// 1 or 2 is "friendly" / "self".
+	if(pEntity->v.team)
+	{
+		if((unsigned int)(NeoTFGetIFF(pEntity, pOther) - 1) > 1)
+			return true;
+	}
+
+	switch(pEntity->v.weapons)
+	{
+	case  1: pszWeapon = "tf_weapon_medikit";      break;
+	case  2: pszWeapon = "tf_weapon_spanner";      break;
+	case  4: pszWeapon = "tf_weapon_sniperrifle";  break;
+	case  5: pszWeapon = "tf_weapon_autorifle";    break;
+	case  6: pszWeapon = "tf_weapon_shotgun";      break;
+	case  7: pszWeapon = "tf_weapon_supershotgun"; break;
+	case  8: pszWeapon = "tf_weapon_ng";           break;
+	case  9: pszWeapon = "tf_weapon_superng";      break;
+	case 10: pszWeapon = "tf_weapon_gl";           break;
+	case 11: pszWeapon = "tf_weapon_flamethrower"; break;
+	case 12: pszWeapon = "tf_weapon_rpg";          break;
+	case 13: pszWeapon = "tf_weapon_ic";           break;
+	case 14: pszWeapon = "tf_weapon_ac";           break;
+	case 15: pszWeapon = "tf_weapon_tranq";        break;
+	case 16: pszWeapon = "tf_weapon_railgun";      break;
+	case 17: pszWeapon = "tf_weapon_pl";           break;
+	case 18: pszWeapon = "tf_weapon_knife";        break;
+	// Case 3 falls in here, as it does in NTF_MapWeapon.
+	default: pszWeapon = "tf_weapon_axe";          break;
+	}
+
+	if(UTIL_FindEntityByOwner(pOther, REMOVE_BY_OWNER, pszWeapon))
+		return true;
+
+	if((int)CVAR_GET_FLOAT("ntf_feature_devmode") > 1)
+	{
+		tString[0] = 0;
+		sprintf(tString, "[NEOTF] ITEM_WEAPON#%d, In Touch: giving player#%d \"%s\".\n",
+			ENTINDEX(pEntity), ENTINDEX(pOther), pszWeapon);
+		UTIL_LogPrintf(tString);
+	}
+
+	NeoTF_GiveNamedItem(pOther, pszWeapon);
+	pEntity->v.effects |= EF_NODRAW;
+	pEntity->v.nextthink = gpGlobals->time + pEntity->v.fuser1;
+	return false;
+}
+
+//-----------------------------------------------------------------------------
+// NTF_WeaponBoxTouch @ 000dda64
+//
+// Hands over every weapon whose bit is set in pev->weapons -- or ALL 18 when
+// the field is zero. Unlike the single-weapon pickup this one neither hides
+// itself nor re-thinks: the item_tfgoal's own respawn handles that.
+//-----------------------------------------------------------------------------
+bool NTF_WeaponBoxTouch(edict_t *pEntity, edict_t *pOther)
+{
+	char	tString[256];
+	int		i;
+	int		iBits;
+	int		iGiven;
+
+	if(!NeoTFIsPlayer(pOther) || pOther->v.deadflag || !pOther->v.playerclass
+		|| !pOther->v.team || (pEntity->v.effects & EF_NODRAW))
+		return true;
+
+	if(pEntity->v.team)
+	{
+		if((unsigned int)(NeoTFGetIFF(pEntity, pOther) - 1) > 1)
+			return true;
+	}
+
+	iGiven = 0;
+	for(i = 0; i <= 17; i++)
+	{
+		iBits = pEntity->v.weapons;
+		if(!((iBits >> i) & 1) && iBits)
+			continue;
+		if(UTIL_FindEntityByOwner(pOther, REMOVE_BY_OWNER, szTFCWeapons[i]))
+			continue;
+
+		if((int)CVAR_GET_FLOAT("ntf_feature_devmode") > 1)
+		{
+			tString[0] = 0;
+			sprintf(tString, "[NEOTF] ITEM_WEAPONBOX#%d, In Touch: giving player#%d \"%s\".\n",
+				ENTINDEX(pEntity), ENTINDEX(pOther), szTFCWeapons[i]);
+			UTIL_LogPrintf(tString);
+		}
+
+		NeoTF_GiveNamedItem(pOther, szTFCWeapons[i]);
+		iGiven++;
+	}
+
+	if(iGiven <= 0)
+		return true;
+
+	// The binary builds this line with UTIL_VarArgs and leaves two of the
+	// three arguments in whatever registers ENTINDEX happened to return in;
+	// the format string wants (box, player, count) and that is what is
+	// passed here.
+	UTIL_LogPrintf(UTIL_VarArgs("[NEOTF] ITEM_WEAPONBOX#%d: Gave player#%d %d weapons.\n",
+		ENTINDEX(pEntity), ENTINDEX(pOther), iGiven));
+	return false;
+}
+
+//-----------------------------------------------------------------------------
+// NTF_WeaponBox @ 000dd618
+//
+// A backpack that hands over a whole bitfield of weapons at once. iBits is
+// rejected outright at 0x40000 and above (18 weapon bits).
+//-----------------------------------------------------------------------------
+edict_t *NTF_WeaponBox(edict_t *pOwner, const Vector &vecOrigin,
+                       const Vector &vecAngles, int iTeam, int iBits,
+                       float flRespawn)
+{
+	infotfgoal_t	itg;
+	edict_t			*pEnt;
+	char			tString[256];
+
+	pEnt = CREATE_NAMED_ENTITY(MAKE_STRING("info_tfgoal"));
+	if(FNullEnt(pEnt) || (unsigned int)iBits >= 0x40000)
+		return NULL;
+
+	iTeam = (int)NTF_SetInputLimits((float)iTeam, 0, 4);
+	flRespawn = NTF_SetInputLimits(flRespawn, 30, 300);
+
+	pEnt->v.netname = MAKE_STRING("ntf_item_weaponbox");
+	pEnt->v.angles = vecAngles;
+	pEnt->v.velocity = g_vecZero;
+
+	NTF_Init_ITG(&itg);
+	itg.goal_activation = 1;
+	itg.goal_effects = 1;
+	itg.goal_result = 0;
+	itg.wait = (float)(int)flRespawn;
+	strcpy(itg.netname, "ntf_item_weaponbox");
+
+	NTF_Set_ITG_KeyVal(pEnt, itg);
+	NeoTFSetEntKeyValue(pEnt, "owned_by", UTIL_dtos1(iTeam));
+	NeoTFSetEntKeyValue(pEnt, "team_no", UTIL_dtos1(iTeam));
+	NeoTFSetEntKeyValue(pEnt, "origin", UTIL_VecToString(vecOrigin));
+	NeoTFSetEntKeyValue(pEnt, "model", "models/backpack.mdl");
+	NeoTFSetEntKeyValue(pEnt, "avelocity", UTIL_VecToString(Vector(0, 90, 0)));
+	m_DispatchSpawn(pEnt);
+
+	pEnt->v.team = iTeam;
+	UTIL_SetSize(&pEnt->v, Vector(-8, -8, -16), Vector(8, 8, 16));
+	pEnt->v.renderamt = 36;
+	pEnt->v.rendermode = kRenderNormal;
+	pEnt->v.renderfx = kRenderFxGlowShell;
+	pEnt->v.rendercolor = Vector(64, 64, 0);
+	NEOFLAG(pEnt, 3);
+
+	pEnt->v.origin = vecOrigin;
+	UTIL_SetOrigin(&pEnt->v, pEnt->v.origin);
+	pEnt->v.euser1 = pOwner ? pOwner : INDEXENT(0);
+	pEnt->v.weapons = iBits;
+
+	if((int)CVAR_GET_FLOAT("ntf_feature_devmode") > 1)
+	{
+		tString[0] = 0;
+		sprintf(tString, "[NEOTF] ITEM_WEAPONBOX#%d, CREATE_WEAPON()\n", ENTINDEX(pEnt));
+		UTIL_LogPrintf(tString);
+	}
+
+	return pEnt;
+}
+
+//-----------------------------------------------------------------------------
+// NTF_CreateSpeedBall @ 000df85c
+//
+// The speedball is an item_tfgoal wearing the civilian player model, which is
+// why it needs the studio bone-controller setup that a normal goal does not.
+//-----------------------------------------------------------------------------
+edict_t *NTF_CreateSpeedBall(edict_t *pOwner, const Vector &vecOrigin,
+                             const Vector &vecAngles, int iTeam, float flRespawn)
+{
+	edict_t	*pEnt;
+	char	tString[256];
+
+	pEnt = CREATE_NAMED_ENTITY(MAKE_STRING("item_tfgoal"));
+	if(FNullEnt(pEnt))
+		return NULL;
+
+	iTeam = (int)NTF_SetInputLimits((float)iTeam, 0, 4);
+	flRespawn = NTF_SetInputLimits(flRespawn, 10, 300);
+
+	pEnt->v.netname = MAKE_STRING("ntf_speedball");
+	pEnt->v.angles = vecAngles;
+	pEnt->v.velocity = g_vecZero;
+	UTIL_SetSize(&pEnt->v, g_vecZero, g_vecZero);
+	SET_MODEL(pEnt, "models/player/civilian/civilian.mdl");
+	pEnt->v.effects = 0;
+
+	NeoTFSetEntKeyValue(pEnt, "owned_by", UTIL_dtos1(iTeam));
+	NeoTFSetEntKeyValue(pEnt, "team_no", UTIL_dtos1(iTeam));
+	NeoTFSetEntKeyValue(pEnt, "goal_activation", UTIL_dtos1(4789));
+	NeoTFSetEntKeyValue(pEnt, "goal_effects", UTIL_dtos1(1));
+	NeoTFSetEntKeyValue(pEnt, "goal_result", UTIL_dtos1(16));
+	NeoTFSetEntKeyValue(pEnt, "origin", UTIL_VecToString(vecOrigin));
+	NeoTFSetEntKeyValue(pEnt, "items", UTIL_dtos1(0x1000000));
+	NeoTFSetEntKeyValue(pEnt, "pausetime", UTIL_dtos1((int)flRespawn));
+	NeoTFSetEntKeyValue(pEnt, "speed_reduction", "200");
+	NeoTFSetEntKeyValue(pEnt, "AP_speak", "plats/ttrain_start1");
+	NeoTFSetEntKeyValue(pEnt, "message", "You picked up\na SpeedBall!!\n");
+
+	NTF_InitBoneControllers(pEnt);
+	m_DispatchSpawn(pEnt);
+	NEOFLAG(pEnt, 3);
+
+	pEnt->v.origin = vecOrigin;
+	UTIL_SetOrigin(&pEnt->v, pEnt->v.origin);
+	pEnt->v.frame = 0;
+	pEnt->v.framerate = 1;
+	pEnt->v.renderamt = 128;
+	pEnt->v.sequence = 0;
+	pEnt->v.team = iTeam;
+	pEnt->v.colormap = NTF_GetTeamColormap(iTeam);
+	NTF_StudioFrameAdvance(pEnt, 0.1f);
+	pEnt->v.nextthink = gpGlobals->time + 0.5f;
+	if(pEnt->v.effects & EF_NODRAW)
+		pEnt->v.effects &= ~EF_NODRAW;
+
+	pEnt->v.euser1 = pOwner ? pOwner : INDEXENT(0);
+
+	if((int)CVAR_GET_FLOAT("ntf_feature_devmode") > 1)
+	{
+		tString[0] = 0;
+		sprintf(tString, "[NEOTF] SPEEDBALL#%d, CREATE_SPEEDBALL()\n", ENTINDEX(pEnt));
+		UTIL_LogPrintf(tString);
+	}
+
+	return pEnt;
+}
+
+//-----------------------------------------------------------------------------
+// NTF_AmmoRestock @ 000e26a0
+//
+// The "ntf_restock" backpack. iKind is a 7-bit mask of what it restocks and
+// is rejected outright at 0x80 and above.
+//-----------------------------------------------------------------------------
+edict_t *NTF_AmmoRestock(edict_t *pOwner, const Vector &vecOrigin, int iTeam,
+                         int iKind, float flRespawn)
+{
+	edict_t	*pEnt;
+	char	tString[256];
+	int		iKindClamped;
+
+	pEnt = CREATE_NAMED_ENTITY(MAKE_STRING("info_target"));
+	if(FNullEnt(pEnt) || (unsigned int)iKind >= 0x80)
+		return NULL;
+
+	pEnt->v.origin = vecOrigin;
+
+	iKindClamped = (int)NTF_SetInputLimits((float)iKind, 0, 127);
+	iTeam = (int)NTF_SetInputLimits((float)iTeam, 0, 4);
+
+	// As NTF_MapWeapon: the clamped respawn is discarded and pev->fuser1
+	// below gets the raw value. Reproduced.
+	NTF_SetInputLimits(flRespawn, 10, 300);
+
+	NeoTFSetEntKeyValue(pEnt, "owned_by", UTIL_dtos1(iTeam));
+	NeoTFSetEntKeyValue(pEnt, "team_no", UTIL_dtos1(iTeam));
+	NeoTFSetEntKeyValue(pEnt, "origin", UTIL_VecToString(vecOrigin));
+	NeoTFSetEntKeyValue(pEnt, "model", "models/backpack.mdl");
+	NeoTFSetEntKeyValue(pEnt, "avelocity", UTIL_VecToString(Vector(0, 90, 0)));
+	m_DispatchSpawn(pEnt);
+
+	pEnt->v.team = iTeam;
+	UTIL_SetSize(&pEnt->v, Vector(-8, -8, -16), Vector(8, 8, 16));
+	pEnt->v.renderamt = 36;
+	pEnt->v.rendermode = kRenderNormal;
+	pEnt->v.renderfx = kRenderFxGlowShell;
+	pEnt->v.rendercolor = Vector(0, 0, 128);
+
+	pEnt->v.origin = vecOrigin;
+	UTIL_SetOrigin(&pEnt->v, pEnt->v.origin);
+	pEnt->v.euser1 = pOwner ? pOwner : INDEXENT(0);
+
+	pEnt->v.solid = SOLID_TRIGGER;
+	pEnt->v.movetype = MOVETYPE_NOCLIP;
+	SET_MODEL(pEnt, "models/backpack.mdl");
+	pEnt->v.max_health = 1000000;
+	pEnt->v.health = 1000000;
+	pEnt->v.takedamage = DAMAGE_NO;
+	pEnt->v.angles = g_vecZero;
+	pEnt->v.weapons = iKindClamped;
+	pEnt->v.velocity = g_vecZero;
+	pEnt->v.avelocity = Vector(0, 180, 0);
+	pEnt->v.classname = MAKE_STRING("ntf_restock");
+	pEnt->v.netname = MAKE_STRING("ntf_restock");
+	pEnt->v.fuser1 = flRespawn;
+	NEOFLAG(pEnt, 7);
+	pEnt->v.effects |= EF_NODRAW;
+	pEnt->v.nextthink = gpGlobals->time + RANDOM_FLOAT(1.1, 1.5);
+
+	if((int)CVAR_GET_FLOAT("ntf_feature_devmode") > 1)
+	{
+		tString[0] = 0;
+		sprintf(tString, "[NEOTF] NTF_RESTOCK#%d, CREATE_ITEM()\n", ENTINDEX(pEnt));
+		UTIL_LogPrintf(tString);
+	}
+
+	return pEnt;
+}
+
+//-----------------------------------------------------------------------------
+// NTF_CreateTeleportPair @ 000e2170
+//
+// Drops an info_teleport_destination at vecExit and a trigger_teleport
+// pointing at it at vecEntrance. Both spots are box-checked first and the
+// whole thing is refused if either is blocked. Returns true on success.
+//-----------------------------------------------------------------------------
+bool NTF_CreateTeleportPair(const Vector &vecEntrance, const Vector &vecExit,
+                            const Vector &vecAngles, int iTeam)
+{
+	edict_t	*pExit;
+	edict_t	*pEntrance;
+	char	tName[128];
+	char	tTarget[256];
+	char	tString[256];
+	int		iBlocked;
+
+	iBlocked = 0;
+	if(UTIL_CheckBox(vecEntrance, Vector(36, 36, 72)) != 1)
+		iBlocked += 1;
+	if(UTIL_CheckBox(vecExit, Vector(36, 36, 72)) != 1)
+		iBlocked += 2;
+
+	if(iBlocked == 1)
+		UTIL_LogPrintf("[NEOTF] CreateTeleportPair(): No room to create teleport entrance.\n");
+	else if(iBlocked == 2)
+		UTIL_LogPrintf("[NEOTF] CreateTeleportPair(): No room to create teleport exit.\n");
+	else if(iBlocked == 3)
+		UTIL_LogPrintf("[NEOTF] CreateTeleportPair(): No room to create teleport entrance/exit.\n");
+
+	if(iBlocked)
+		return false;
+
+	tTarget[0] = 0;
+	tString[0] = 0;
+
+	// ---- the exit ----
+	pExit = CREATE_NAMED_ENTITY(MAKE_STRING("info_teleport_destination"));
+	pExit->v.origin = vecExit;
+	pExit->v.angles = vecAngles;
+	pExit->v.team = iTeam;
+
+	sprintf(tName, "%s", NTF_RANDOM_STRING(8));
+	NeoTFSetEntKeyValue(pExit, "netname", "ntf_teleport_pair");
+	sprintf(tTarget, "NTF-TELEPORT-%s", tName);
+	NeoTFSetEntKeyValue(pExit, "targetname", tTarget);
+	NeoTFSetEntKeyValue(pExit, "owned_by", UTIL_dtos1(iTeam));
+	NeoTFSetEntKeyValue(pExit, "team_no", UTIL_dtos1(iTeam));
+
+	UTIL_SetSize(&pExit->v, Vector(-16, -16, -36), Vector(16, 16, 36));
+	pExit->v.spawnflags |= 0x40000000;
+	SET_MODEL(pExit, "sprites/laserdot.spr");
+	m_DispatchSpawn(pExit);
+	pExit->v.renderamt = 255;
+	pExit->v.scale = 8;
+	pExit->v.effects |= EF_BRIGHTFIELD;
+	pExit->v.rendermode = kRenderGlow;
+	pExit->v.renderfx = kRenderFxNoDissipation;
+	NEOFLAG(pExit, 3);
+
+	sprintf(tString, "[NEOTF] Created %s, Targetname: \"%s\"\n",
+		STRING(pExit->v.classname), tTarget);
+	UTIL_LogPrintf(tString);
+
+	// ---- the entrance ----
+	pEntrance = CREATE_NAMED_ENTITY(MAKE_STRING("trigger_teleport"));
+	pEntrance->v.origin = vecEntrance;
+	pEntrance->v.angles = vecAngles;
+	pEntrance->v.team = iTeam;
+
+	NeoTFSetEntKeyValue(pEntrance, "netname", "ntf_teleport_entrance");
+	tTarget[0] = 0;
+	sprintf(tTarget, "%s", STRING(pExit->v.targetname));
+	NeoTFSetEntKeyValue(pEntrance, "target", tTarget);
+	NeoTFSetEntKeyValue(pEntrance, "owned_by", UTIL_dtos1(iTeam));
+	NeoTFSetEntKeyValue(pEntrance, "team_no", UTIL_dtos1(iTeam));
+
+	UTIL_SetSize(&pEntrance->v, Vector(-16, -16, -36), Vector(16, 16, 36));
+	pEntrance->v.spawnflags |= 0x40000000;
+	SET_MODEL(pEntrance, "sprites/exit1.spr");
+	m_DispatchSpawn(pEntrance);
+
+	pEntrance->v.team = iTeam;
+	pEntrance->v.renderamt = 255;
+	pEntrance->v.frame = 0;
+	pEntrance->v.framerate = 1;
+	pEntrance->v.scale = 2;
+	pEntrance->v.rendermode = kRenderGlow;
+	pEntrance->v.renderfx = kRenderFxNoDissipation;
+	pEntrance->v.sequence = 0;
+	pEntrance->v.animtime = gpGlobals->time;
+	NEOFLAG(pEntrance, 3);
+	if(pEntrance->v.effects & EF_NODRAW)
+		pEntrance->v.effects &= ~EF_NODRAW;
+
+	sprintf(tString, "[NEOTF] Created %s, Target: \"%s\"\n",
+		STRING(pEntrance->v.classname), tTarget);
+	UTIL_LogPrintf(tString);
+
+	return true;
 }
 
 //-----------------------------------------------------------------------------
@@ -1817,7 +3736,7 @@ bool NeoTFAdminCamThink(edict_t *pEntity)
 int NeoTF_AdminCamCommand(edict_t *pEntity)
 {
 	edict_t		*pTarget;
-	edict_t		*pEnt;
+	CBaseEntity	*pCEnt;
 
 	if(ComW("neotf_admincam") && Cmd_Argc() == 2 && (Features2 & FEAT2_ADMINTOOLS))
 	{
@@ -1853,11 +3772,14 @@ int NeoTF_AdminCamCommand(edict_t *pEntity)
 
 		if(pEntity && IsAlive(pEntity))
 		{
-			pEnt = NULL;
-			while((pEnt = UTIL_FindEntityByClassname(pEnt, "ntf_admincam")) != NULL)
+			// The binary calls the CBaseEntity * overload here
+			// (UTIL_FindEntityByClassname__FP11CBaseEntityPCc) and reaches
+			// the fields through pev: pev+408 is owner, pev+588 is iuser3.
+			pCEnt = NULL;
+			while((pCEnt = UTIL_FindEntityByClassname(pCEnt, "ntf_admincam")) != NULL)
 			{
-				if(pEnt->v.owner == pEntity)
-					pEnt->v.iuser3++;
+				if(pCEnt->pev->owner == pEntity)
+					pCEnt->pev->iuser3++;
 			}
 		}
 		return 1;
@@ -1871,6 +3793,392 @@ int NeoTF_AdminCamCommand(edict_t *pEntity)
 		if(pEntity && IsAlive(pEntity))
 			UTIL_KillEntityByOwner(pEntity, 0, "ntf_admincam");
 		return 1;
+	}
+
+	return 0;
+}
+
+
+//-----------------------------------------------------------------------------
+// The private-message command arm of NeoTFClientCommand @ 000f6648.
+//
+//   ntf_msg       @ 000F8BE4 -> NeoTFMsg          @ 000F8BFD
+//   ntf_getmsg    @ 000F8C15 -> NeoTFGetMsg       @ 000F8C2E
+//   ntf_dumpmsg   @ 000F8C46 -> NeoTFDumpMsg      @ 000F8C5F
+//   ntf_deletemsg @ 000F8C77 -> NeoTFDeleteMsg(pEntity, 0) @ 000F8C92
+//   ntf_replymsg  @ 000FF8CAA-> NeoTFReplyMsg     @ 000F8CC3
+//   ntf_reload    @ 000FF9A4 -> NeoTFIsAuthorized(AUTH_DEVSTUFF) then NeoTFReload
+//
+// None of the five message commands is authorised -- the messaging system
+// gates itself on the sender's auth id inside NeoTFStoreMsg. Only ntf_reload
+// takes a check.
+//
+// NOTE ntf_deletemsg passes a literal 0 as the index; NeoTFDeleteMsg reads the
+// real one out of Cmd_Argv(1) itself. Reproduced.
+//
+// The binary runs these arms inline; they are lifted out here for the same
+// reason NeoTF_AdminCvarCommand and NeoTF_AdminCamCommand are. Returns 1 when
+// the command word was one of these.
+//-----------------------------------------------------------------------------
+int NeoTF_AdminMsgCommand(edict_t *pEntity)
+{
+	char	tString[256];
+
+	if(ComW("ntf_msg"))			{ NeoTFMsg(pEntity);			return 1; }
+	if(ComW("ntf_getmsg"))		{ NeoTFGetMsg(pEntity);			return 1; }
+	if(ComW("ntf_dumpmsg"))		{ NeoTFDumpMsg(pEntity);		return 1; }
+	if(ComW("ntf_deletemsg"))	{ NeoTFDeleteMsg(pEntity, 0);	return 1; }
+	if(ComW("ntf_replymsg"))	{ NeoTFReplyMsg(pEntity);		return 1; }
+
+	if(ComW("ntf_reload"))
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_DEVSTUFF))
+			return 0;
+		NeoTFLogCommand(pEntity, "ntf_reload");
+		NeoTFReload();
+		return 1;
+	}
+
+	// ntf_version, throttled to one line per second per player through
+	// EntTimes[].NextTalk -- the same slot NeoTFNoSpamTalkEntity uses.
+	if(ComW("ntf_version"))
+	{
+		if(pEntity->free)
+			return 0;
+		if(EntTimes[ENTINDEX(pEntity)].NextTalk >= gpGlobals->time)
+			return 1;
+
+		sprintf(tString, "NeoTF version %s\n", "1.9.0");
+		ClientPrint(&pEntity->v, HUD_PRINTTALK, tString);
+		EntTimes[ENTINDEX(pEntity)].NextTalk = gpGlobals->time + 1;
+		return 1;
+	}
+
+	// The four single-call arms from pseudo lines 1425..1440. All four
+	// callees are still unported; the dispatch is wired anyway so that
+	// linkcheck.bat names them for whoever owns them.
+	if(ComW("ud"))
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_DEVSTUFF))
+			return 0;
+		// MISSING CALLEE: NeoTFUndisguiseSpy -- specials subsystem.
+		NeoTFUndisguiseSpy(pEntity);
+		return 1;
+	}
+
+	if(ComW("dumpme"))
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_DEVSTUFF))
+			return 0;
+		// MISSING CALLEE: UTIL_DumpEntity -- util subsystem.
+		UTIL_DumpEntity(pEntity, 0);
+		return 1;
+	}
+
+	// MISSING CALLEE: NeoTFWelcomeMsg -- no owner assigned yet.
+	if(ComW("ntf_welcome"))	{ NeoTFWelcomeMsg(pEntity);	return 1; }
+
+	// MISSING CALLEE: NeoTFBuildTime @ 001118ac -- declared in ntf_specials.h.
+	if(ComW("ntf_build"))	{ NeoTFBuildTime(pEntity);	return 1; }
+
+	return 0;
+}
+
+//-----------------------------------------------------------------------------
+// menuselect -- the ADMINCAM half, pseudo line 802 of NeoTFClientCommand
+// @ 000f6648.
+//
+// !!! THERE ARE TWO menuselect BLOCKS IN NeoTFClientCommand. !!!
+//
+//   pseudo 570 / 0x000F68D0   gate byte_27D462[19*i + 2]  -> the nine
+//                             per-class action menus (NeoTF_ClassMenuSelect).
+//   pseudo 803 / 0x000F6FF0   gate byte_27D462[19*i + 3]  -> this one, the
+//                             admincam view switch.
+//
+// MIND THE INDEX BASE. `byte_27D462` is EntBool + 2, so an index into it is
+// TWO LESS than the struct field offset:
+//
+//   byte_27D462[19*i + 2]  ->  EntBool[i] field +4   == MenuA
+//   byte_27D462[19*i + 3]  ->  EntBool[i] field +5   == MenuB
+//   byte_27D462[19*i + 10] ->  EntBool[i] field +12  == SnarkCamOn
+//
+// Never write these as "EntBool +2" / "EntBool +3" in prose -- EntBool +3 is
+// a real and different field (DoneRespawnReset), so that notation produces an
+// off-by-two. The two blocks are otherwise identical in shape, and a
+// cross-applied gate silently swaps the class menu for the camera menu.
+//
+// This is the other half of the view-mode switch NeoTFAdminCamThink already
+// implements: iuser3 0=eye level, 1=overhead, 2=player origin, 3=third
+// person; slot 5 just increments it (the Think wraps anything above 3 back to
+// 0) and slot 6 kills the cam by dropping its health.
+//
+// The binary uses the CBaseEntity * overload of UTIL_FindEntityByClassname
+// here -- the double-deref `*(_DWORD *)x + 408` is a pev offset (owner), not
+// an edict one. Same trap as togglecam.
+//
+// NOTE the walk `return 1`s on the FIRST admincam not owned by this player
+// rather than skipping it, so another admin's cam earlier in the entity list
+// blocks your own menu. Reproduced.
+//-----------------------------------------------------------------------------
+int NeoTF_AdminCamMenuSelect(edict_t *pEntity)
+{
+	CBaseEntity	*pCEnt;
+
+	if(!ComW("menuselect") || !EntBool[ENTINDEX(pEntity)].MenuB)
+		return 0;
+
+	pCEnt = NULL;
+	while((pCEnt = UTIL_FindEntityByClassname(pCEnt, "ntf_admincam")) != NULL)
+	{
+		if(pCEnt->pev->owner != pEntity)
+			return 1;
+
+		if(FStrEq(Cmd_Argv(1), "1"))
+			pCEnt->pev->iuser3 = 0;
+		else if(FStrEq(Cmd_Argv(1), "2"))
+			pCEnt->pev->iuser3 = 1;
+		else if(FStrEq(Cmd_Argv(1), "3"))
+			pCEnt->pev->iuser3 = 2;
+		else if(FStrEq(Cmd_Argv(1), "4"))
+			pCEnt->pev->iuser3 = 3;
+		else if(FStrEq(Cmd_Argv(1), "5"))
+			pCEnt->pev->iuser3++;
+		else if(FStrEq(Cmd_Argv(1), "6"))
+			pCEnt->pev->health = -1;	// NeoTFAdminCamThink tears it down
+		else
+			return 1;
+
+		NeoTFClearMenu(pEntity);
+		EntBool[ENTINDEX(pEntity)].MenuB = 0;
+	}
+
+	return 0;
+}
+
+//-----------------------------------------------------------------------------
+// menuselect -- the PER-CLASS half, pseudo 570 / 0x000F68D0.
+//
+// Gate is EntBool[i].MenuA (see the index-base note above). Every arm is the
+// same shape: pick a console command from (slot, playerclass) and re-issue it
+// through NeoTFExecClientCommand, then close the menu. The binary spells this
+// out as a nest of strcmp/switch that reaches nineteen shared labels; it is a
+// mapping table and is encoded as one here, which is also far easier to check
+// against the listing than nine transcriptions.
+//
+// Slot 0 is the soldier's tenth entry -- NeoTFShowMenu's 511 mask covers 1..9,
+// so "0" is only reachable by typing menuselect 0 by hand. Reproduced.
+//
+// Everything not in the table returns 1 without closing the menu.
+//-----------------------------------------------------------------------------
+typedef struct
+{
+	char	*pszSlot;
+	int		iClass;
+	char	*pszCmd;
+} ntfmenusel_t;
+
+static const ntfmenusel_t g_MenuSelect[] =
+{
+	{ "1", CLASS_SCOUT,    "radar;"         },
+	{ "1", CLASS_SNIPER,   "buildspecial;"  },
+	{ "1", CLASS_SOLDIER,  "buildspecial;"  },
+	{ "1", CLASS_HWGUY,    "buildspecial;"  },
+	{ "1", CLASS_DEMOMAN,  "_special2;"     },
+	{ "1", CLASS_MEDIC,    "_special2;"     },
+	{ "1", CLASS_PYRO,     "_special2;"     },
+	{ "1", CLASS_SPY,      "_special2;"     },
+	{ "1", CLASS_ENGINEER, "_special2;"     },
+
+	{ "2", CLASS_SCOUT,    "_special2;"     },
+	// CLASS_SNIPER slot 2 is special-cased below (laserrocket + guard).
+	{ "2", CLASS_SOLDIER,  "detspecial2;"   },
+	{ "2", CLASS_DEMOMAN,  "buildspecial2;" },
+	{ "2", CLASS_MEDIC,    "detspecial;"    },
+	{ "2", CLASS_HWGUY,    "detspecial;"    },
+	{ "2", CLASS_PYRO,     "buildspecial2;" },
+	{ "2", CLASS_SPY,      "buildspecial2;" },
+	{ "2", CLASS_ENGINEER, "_special2;"     },
+
+	{ "3", CLASS_SCOUT,    "buildspecial;"  },
+	{ "3", CLASS_SNIPER,   "buildspecial2;" },
+	{ "3", CLASS_SOLDIER,  "_special2;"     },
+	{ "3", CLASS_DEMOMAN,  "detspecial;"    },
+	{ "3", CLASS_SPY,      "detspecial;"    },
+	{ "3", CLASS_MEDIC,    "buildspecial2;" },
+	{ "3", CLASS_HWGUY,    "buildspecial2;" },
+	{ "3", CLASS_PYRO,     "mortar;"        },
+	{ "3", CLASS_ENGINEER, "buildspecial2;" },
+
+	{ "4", CLASS_SCOUT,    "detspecial;"    },
+	{ "4", CLASS_SNIPER,   "detspecial;"    },
+	{ "4", CLASS_SOLDIER,  "detspecial;"    },
+	{ "4", CLASS_ENGINEER, "detspecial;"    },
+	{ "4", CLASS_DEMOMAN,  "saberdisc;"     },
+	{ "4", CLASS_MEDIC,    "detspecial2;"   },
+	{ "4", CLASS_HWGUY,    "detspecial2;"   },
+	{ "4", CLASS_PYRO,     "detmarker;"     },
+
+	{ "5", CLASS_SCOUT,    "mortar;"        },
+	{ "5", CLASS_DEMOMAN,  "mortar;"        },
+	{ "5", CLASS_MEDIC,    "mortar;"        },
+	{ "5", CLASS_SNIPER,   "detspecial2;"   },
+	{ "5", CLASS_SOLDIER,  "buildspecial2;" },
+	{ "5", CLASS_HWGUY,    "_special2;"     },
+	{ "5", CLASS_ENGINEER, "detspecial2;"   },
+
+	{ "6", CLASS_SCOUT,    "detmarker;"     },
+	{ "6", CLASS_DEMOMAN,  "detmarker;"     },
+	{ "6", CLASS_MEDIC,    "detmarker;"     },
+	{ "6", CLASS_SNIPER,   "+gren2;wait;wait;throwgren;" },
+	// CLASS_SOLDIER and CLASS_ENGINEER slot 6 are the say_team help lines.
+
+	// Slots 7..9 and 0 are soldier-only and additionally require a live
+	// ntf_reconremote; handled below.
+	{ NULL, 0, NULL }
+};
+
+int NeoTF_ClassMenuSelect(edict_t *pEntity)
+{
+	char	tString[512];
+	char	tArea[256];
+	char	*pszFmt;
+	int		i;
+	int		iArea;
+
+	if(!ComW("menuselect") || !EntBool[ENTINDEX(pEntity)].MenuA)
+		return 0;
+
+	// ---- sniper slot 2: refuses without an AM launcher already built ----
+	if(FStrEq(Cmd_Argv(1), "2") && pEntity->v.playerclass == CLASS_SNIPER)
+	{
+		if(!UTIL_FindEntityByOwner(pEntity, REMOVE_BY_OWNER_EUSER1, "ntf_amlauncher"))
+		{
+			ClientPrint(&pEntity->v, HUD_PRINTTALK,
+				"> Build an Anti-missile launcher first!\n");
+			NeoTFClearMenu(pEntity);
+			EntBool[ENTINDEX(pEntity)].MenuA = 0;
+			return 0;		// falls through to the rest of ClientCommand
+		}
+		NeoTFExecClientCommand(pEntity, "laserrocket;");
+		NeoTFClearMenu(pEntity);
+		EntBool[ENTINDEX(pEntity)].MenuA = 0;
+		return 1;
+	}
+
+	// ---- soldier/engineer slot 6: an area-tagged say_team call for help ----
+	if(FStrEq(Cmd_Argv(1), "6")
+		&& (pEntity->v.playerclass == CLASS_SOLDIER
+			|| pEntity->v.playerclass == CLASS_ENGINEER))
+	{
+		tString[0] = 0;
+		tArea[0] = 0;
+
+		iArea = AreaInsideClosest(pEntity);
+		if(iArea == -1)
+			strcpy(tArea, "unknown location");
+		else
+			strcpy(tArea, NeoTFGetAreaByTeam(pEntity->v.team, iArea));
+
+		if(pEntity->v.playerclass == CLASS_ENGINEER)
+			pszFmt = "say_team [Engineer]: HELP! Need a MultiGun Upgrade %s;";
+		else
+			pszFmt = "say_team [Soldier]: HELP! Need Engineer for SAM Upgrade %s;";
+
+		sprintf(tString, pszFmt, tArea);
+		NeoTFExecClientCommand(pEntity, tString);
+		NeoTFClearMenu(pEntity);
+		EntBool[ENTINDEX(pEntity)].MenuA = 0;
+		return 1;
+	}
+
+	// ---- soldier remote-control slots, all gated on a live recon remote ----
+	if(FStrEq(Cmd_Argv(1), "7") || FStrEq(Cmd_Argv(1), "8")
+		|| FStrEq(Cmd_Argv(1), "9") || FStrEq(Cmd_Argv(1), "0"))
+	{
+		if(pEntity->v.playerclass != CLASS_SOLDIER
+			|| !UTIL_FindEntityByOwner(pEntity, REMOVE_BY_OWNER, "ntf_reconremote"))
+			return 1;
+
+		if(FStrEq(Cmd_Argv(1), "7"))		NeoTFExecClientCommand(pEntity, "togglehover;");
+		else if(FStrEq(Cmd_Argv(1), "8"))	NeoTFExecClientCommand(pEntity, "toggleview;");
+		else if(FStrEq(Cmd_Argv(1), "9"))	NeoTFExecClientCommand(pEntity, "toggleboost;");
+		else								NeoTFExecClientCommand(pEntity, "hellfire;");
+
+		NeoTFClearMenu(pEntity);
+		EntBool[ENTINDEX(pEntity)].MenuA = 0;
+		return 1;
+	}
+
+	// ---- the table ----
+	for(i = 0; g_MenuSelect[i].pszSlot; i++)
+	{
+		if(!FStrEq(Cmd_Argv(1), g_MenuSelect[i].pszSlot))
+			continue;
+		if(pEntity->v.playerclass != g_MenuSelect[i].iClass)
+			continue;
+
+		NeoTFExecClientCommand(pEntity, g_MenuSelect[i].pszCmd);
+		NeoTFClearMenu(pEntity);
+		EntBool[ENTINDEX(pEntity)].MenuA = 0;
+		return 1;
+	}
+
+	return 1;
+}
+
+//-----------------------------------------------------------------------------
+// The caged-player command trap, pseudo lines 1035..1175 of
+// NeoTFClientCommand @ 000f6648.
+//
+// Gate: EntTimes[i].LlamaTime != 0, i.e. the player is currently caged.
+//
+// Every "do something clever" command word is listed here, and if
+// ntf_cage_cmdkill is set, issuing ANY of them kills the caged player instead
+// of running it. If the cvar is clear the command simply falls through to its
+// real handler.
+//
+// THIS IS WHY several words -- voxtime, neotime, togglemenu, specialmenu,
+// tele, warpjump, radar, toggleview, togglehover, toggleboost, remote,
+// freeze, shield and the rest -- appear TWICE in NeoTFClientCommand. This
+// occurrence is the trap, not the command body. Anyone meeting this list
+// first will misread it as the implementation.
+//
+// Returns 1 when the player was killed for it, 0 to fall through.
+//-----------------------------------------------------------------------------
+static char *g_szCagedKillCmds[] =
+{
+	"+gren1", "+gren2", "primeone", "primetwo", "special",
+	"+det5", "+det20", "+det50", "-gren1", "detsentry", "detdispenser",
+	"remote", "laserrocket", "freeze", "detspecial", "detspecial2",
+	"buildamlauncher", "buildspecial", "buildspecial2", "_special2",
+	"senmine", "shield", "bouncepad", "shadowring", "samlauncher",
+	"hellfire", "toggleview", "togglehover", "toggleboost", "hoverboard",
+	"snark", "saberdisc", "shuriken", "ladder", "mortar", "marker",
+	"detmarker", "mortarfire", "mortarstrike", "voxtime", "neotime",
+	"togglemenu", "specialmenu", "tele", "warpjump", "radar",
+	NULL
+};
+
+int NeoTF_CagedCommandKill(edict_t *pEntity)
+{
+	int	i;
+
+	// "remote" is listed twice in the binary's chain; harmless, and kept
+	// out of the table here because a duplicate would change nothing.
+	if(EntTimes[ENTINDEX(pEntity)].LlamaTime == 0)
+		return 0;
+
+	for(i = 0; g_szCagedKillCmds[i]; i++)
+	{
+		if(!ComW(g_szCagedKillCmds[i]))
+			continue;
+
+		if(CVAR_GET_FLOAT("ntf_cage_cmdkill"))
+		{
+			NeoTFExecClientCommand(pEntity, "kill;");
+			return 1;
+		}
+		return 0;
 	}
 
 	return 0;
@@ -4723,4 +7031,296 @@ int NeoTF_AdminCommands(edict_t *pEntity)
 	}
 
 	return 0;
+}
+void NeoTF_ImpulseCommand(edict_t *pEntity)
+{
+	if(FStrEq(Cmd_Argv(0), "ntf_impulse"))
+		NTF_SetPlayerVars(pEntity);
+}
+
+int NeoTF_SayGagCheck(edict_t *pEntity)
+{
+	if(FStrEq(Cmd_Argv(0), "say") || FStrEq(Cmd_Argv(0), "say_team"))
+	{
+		if(EntInfo2[ENTINDEX(pEntity)].Gagged)
+		{
+			NeoTFNoSpamTalkEntity(pEntity, "You are currently gagged.\n");
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+int NeoTF_DevInfoCommands(edict_t *pEntity)
+{
+	char         tString[8192];
+	CBaseEntity *pCMe;
+	CBaseEntity *pCEntity;
+
+	if(FStrEq(Cmd_Argv(0), "area") && (Features & FEAT_DEVMODE))
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_DEVSTUFF))
+			return 1;
+
+		NeoTFLogCommand(pEntity, "area");
+		AreaDefPrintInfo(pEntity);
+	}
+
+	if(FStrEq(Cmd_Argv(0), "entinfo") && (Features & FEAT_DEVMODE))
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_DEVSTUFF))
+			return 1;
+
+		NeoTFLogCommand(pEntity, "entinfo");
+
+		pCMe = CBaseEntity::Instance(pEntity);
+		tString[0] = '\0';
+		pCEntity = NULL;
+
+		while((pCEntity = UTIL_FindEntityByClassname(pCEntity, Cmd_Argv(1))) != NULL)
+		{
+			tString[0] = '\0';
+			sprintf(tString, "[NEOTF] <%s ent index: %d> <owner ent index: %d> <controller: %d/%d/%d/%d>\n",
+			        STRING(pCEntity->pev->classname),
+			        ENTINDEX(pCEntity->pev->pContainingEntity),
+			        pCEntity->pev->owner ? ENTINDEX(pCEntity->pev->owner) : -1,
+			        pCEntity->pev->controller[0], pCEntity->pev->controller[1],
+			        pCEntity->pev->controller[2], pCEntity->pev->controller[3]);
+			pCMe->PrintConsole(tString);
+
+			tString[0] = '\0';
+			sprintf(tString, "[NEOTF] <globalname: %s> <target: %s> <targetname: %s> <Watertype: %d>\n",
+			        STRING(pCEntity->pev->globalname), STRING(pCEntity->pev->target),
+			        STRING(pCEntity->pev->targetname), pCEntity->pev->watertype);
+			pCMe->PrintConsole(tString);
+
+			tString[0] = '\0';
+			sprintf(tString, "[NEOTF] <Waterlevel: %d> <netname: %s> <message: %s> <noise: %s>\n",
+			        pCEntity->pev->waterlevel, STRING(pCEntity->pev->netname),
+			        STRING(pCEntity->pev->message), STRING(pCEntity->pev->noise));
+			pCMe->PrintConsole(tString);
+
+			tString[0] = '\0';
+			sprintf(tString, "[NEOTF] <iuser: %d/%d/%d/%d> <fuser: %f/%f/%f/%f>\n",
+			        pCEntity->pev->iuser1, pCEntity->pev->iuser2,
+			        pCEntity->pev->iuser3, pCEntity->pev->iuser4,
+			        pCEntity->pev->fuser1, pCEntity->pev->fuser2,
+			        pCEntity->pev->fuser3, pCEntity->pev->fuser4);
+			pCMe->PrintConsole(tString);
+
+			tString[0] = '\0';
+			sprintf(tString, "[NEOTF] <euser: %d/%d/%d/%d> <chain: %d>\n",
+			        pCEntity->pev->euser1 ? ENTINDEX(pCEntity->pev->euser1) : -1,
+			        pCEntity->pev->euser2 ? ENTINDEX(pCEntity->pev->euser2) : -1,
+			        pCEntity->pev->euser3 ? ENTINDEX(pCEntity->pev->euser3) : -1,
+			        pCEntity->pev->euser4 ? ENTINDEX(pCEntity->pev->euser4) : -1,
+			        pCEntity->pev->chain ? ENTINDEX(pCEntity->pev->chain) : -1);
+			pCMe->PrintConsole(tString);
+
+			tString[0] = '\0';
+			sprintf(tString, "[NEOTF] <groundentity index: %d> <dmg_inflictor index: %d> <playerclass: %d> <gravity: %f>\n",
+			        pCEntity->pev->groundentity ? ENTINDEX(pCEntity->pev->groundentity) : -1,
+			        pCEntity->pev->dmg_inflictor ? ENTINDEX(pCEntity->pev->dmg_inflictor) : -1,
+			        pCEntity->pev->playerclass, pCEntity->pev->gravity);
+			pCMe->PrintConsole(tString);
+
+			tString[0] = '\0';
+			sprintf(tString, "[NEOTF] <enemy index: %d> <aiment index: %d> <ContainingEntity index: %d>\n",
+			        pCEntity->pev->enemy ? ENTINDEX(pCEntity->pev->enemy) : -1,
+			        pCEntity->pev->aiment ? ENTINDEX(pCEntity->pev->aiment) : -1,
+			        pCEntity->pev->pContainingEntity ? ENTINDEX(pCEntity->pev->pContainingEntity) : -1);
+			pCMe->PrintConsole(tString);
+
+			tString[0] = '\0';
+			sprintf(tString, "[NEOTF] <team: %d> <colormap: %d> <health: %f> <dmg: %f> <armorvalue: %f>\n",
+			        pCEntity->pev->team, pCEntity->pev->colormap, pCEntity->pev->health,
+			        pCEntity->pev->dmg, pCEntity->pev->armorvalue);
+			pCMe->PrintConsole(tString);
+
+			tString[0] = '\0';
+			sprintf(tString, "[NEOTF] <dmgtime: %3.1f> <teleport_time: %3.1f> <air_finished: %3.1f>\n <pain_finished: %3.1f> <radsuit_finished: %3.1f>\n",
+			        pCEntity->pev->dmgtime, pCEntity->pev->teleport_time,
+			        pCEntity->pev->air_finished, pCEntity->pev->pain_finished,
+			        pCEntity->pev->radsuit_finished);
+			pCMe->PrintConsole(tString);
+
+			tString[0] = '\0';
+			sprintf(tString, "[NEOTF] <angles: (%f, %f, %f)> <origin: (%f, %f, %f)>\n",
+			        pCEntity->pev->angles.x, pCEntity->pev->angles.y, pCEntity->pev->angles.z,
+			        pCEntity->pev->origin.x, pCEntity->pev->origin.y, pCEntity->pev->origin.z);
+			pCMe->PrintConsole(tString);
+
+			tString[0] = '\0';
+			sprintf(tString, "[NEOTF] <velocity: (%0.2f, %0.2f, %0.2f)> Movetype: %d\n",
+			        pCEntity->pev->velocity.x, pCEntity->pev->velocity.y,
+			        pCEntity->pev->velocity.z, pCEntity->pev->movetype);
+			pCMe->PrintConsole(tString);
+
+			tString[0] = '\0';
+			sprintf(tString, "[NEOTF] <model: %s> <skin: %d> <sequence: %d> <gamestate %d> <maxspeed: %d>\n\n",
+			        STRING(pCEntity->pev->model), pCEntity->pev->skin,
+			        pCEntity->pev->sequence, pCEntity->pev->gamestate,
+			        (int)pCEntity->pev->maxspeed);
+			pCMe->PrintConsole(tString);
+		}
+	}
+
+	if(FStrEq(Cmd_Argv(0), "entinfo2") && (Features & FEAT_DEVMODE))
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_DEVSTUFF))
+			return 1;
+
+		NeoTFLogCommand(pEntity, "entinfo2");
+
+		pCMe = CBaseEntity::Instance(pEntity);
+		tString[0] = '\0';
+
+		int iCount = 0;
+		pCEntity = NULL;
+
+		do
+		{
+			pCEntity = UTIL_FindEntityInSphere(pCEntity, pEntity->v.origin, 8192.0);
+			if(!pCEntity)
+				break;
+
+			if(pCEntity->pev->owner == pEntity)
+			{
+				tString[0] = '\0';
+				sprintf(tString, "[NEOTF]  <Classname: %s> <Ent index: %d> <globalname: %s> <health: %f> <damage: %f> <armorvalue: %f> <netname: %s>\n",
+				        STRING(pCEntity->pev->classname),
+				        ENTINDEX(pCEntity->pev->pContainingEntity),
+				        STRING(pCEntity->pev->globalname),
+				        pCEntity->pev->health,
+				        pCEntity->pev->dmg,
+				        pCEntity->pev->armorvalue,
+				        STRING(pCEntity->pev->netname));
+				pCMe->PrintTalk(tString);
+				UTIL_LogPrintf(tString);
+				iCount++;
+			}
+		}
+		while(iCount <= 10);
+	}
+
+	return 0;
+}
+
+int NeoTF_ToggleClipAnglesCommands(edict_t *pEntity)
+{
+	char tString[256];
+
+	if(FStrEq(Cmd_Argv(0), "toggleclip"))
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_NOCLIP))
+			return 1;
+
+		NeoTFLogCommand(pEntity, "togglenoclip");
+
+		if(pEntity->v.movetype == MOVETYPE_NOCLIP)
+		{
+			pEntity->v.movetype = MOVETYPE_WALK;
+			NeoTFTalkEntity(pEntity, "> NOCLIP is disabled.\n");
+		}
+		else if(pEntity->v.movetype == MOVETYPE_WALK)
+		{
+			pEntity->v.movetype = MOVETYPE_NOCLIP;
+			NeoTFTalkEntity(pEntity, "> NOCLIP is enabled.\n");
+		}
+	}
+
+	if(FStrEq(Cmd_Argv(0), "angles") || FStrEq(Cmd_Argv(0), "ntf_status"))
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_LOWLEVEL))
+			return 1;
+
+		NeoTFLogCommand(pEntity, "angles/position info");
+
+		int iYaw = (int)UTIL_AngleMod(pEntity->v.angles.y);
+
+		int iAngX = (int)pEntity->v.angles.x;
+		int iAngY = (int)pEntity->v.angles.y;
+		int iAngZ = (int)pEntity->v.angles.z;
+
+		int iOrgX = (int)pEntity->v.origin.x;
+		int iOrgY = (int)pEntity->v.origin.y;
+		int iOrgZ = (int)pEntity->v.origin.z;
+
+		tString[0] = '\0';
+		sprintf(tString, "Player Angles  X: %d Y: %d Z: %d.\n", iAngX, iAngY, iAngZ);
+		NeoTFTalkEntity(pEntity, tString);
+
+		tString[0] = '\0';
+		sprintf(tString, "Yawangle (world) : %d\n", iYaw);
+		NeoTFTalkEntity(pEntity, tString);
+
+		tString[0] = '\0';
+		sprintf(tString, "Origin  X: %d Y: %d Z: %d.\n", iOrgX, iOrgY, iOrgZ);
+		NeoTFTalkEntity(pEntity, tString);
+	}
+
+	return 0;
+}
+
+char welcomeMsg[NTF_MAX_WELCOME_LINES][NTF_WELCOME_LINE_LEN];
+
+void NeoTFReadWelcomeMsg(void)
+{
+	char src[NTF_WELCOME_LINE_LEN];
+	FILE *fp;
+	int   i;
+
+	for(i = 0; i < NTF_MAX_WELCOME_LINES; i++)
+		memset(welcomeMsg[i], 0, NTF_WELCOME_LINE_LEN);
+
+	fp = fopen("tfc/addons/NeoTF/ntf_welcome.txt", "rt");
+
+	if(!fp)
+	{
+		if(Features & FEAT_DEVMODE)
+			UTIL_LogPrintf("[NEOTF] File ntf_welcome.txt not found - no welcome message will be printed.\n");
+		return;
+	}
+
+	i = -1;
+
+	while(fgets(src, NTF_WELCOME_LINE_LEN - 1, fp))
+	{
+		if(++i == NTF_MAX_WELCOME_LINES)
+		{
+			UTIL_LogPrintf("[NEOTF] Welcome message is limited to %d lines!\n", NTF_MAX_WELCOME_LINES);
+			fclose(fp);
+			return;
+		}
+
+		strcpy(welcomeMsg[i], src);
+
+		if(CVAR_GET_FLOAT("ntf_feature_devmode") > 1)
+			UTIL_LogPrintf("[NEOTF] Welcome # %d: %s", i, src);
+	}
+
+	fclose(fp);
+}
+
+void NeoTFWelcomeMsg(edict_t *pEntity)
+{
+	char tString[NTF_WELCOME_LINE_LEN];
+	int  i = 0;
+
+	if(welcomeMsg[0][0])
+	{
+		do
+		{
+			CLIENT_PRINTF(pEntity, print_console, welcomeMsg[i]);
+			i++;
+		}
+		while(i <= NTF_MAX_WELCOME_LINES - 1 && welcomeMsg[i][0]);
+	}
+
+	snprintf(tString, NTF_WELCOME_LINE_LEN,
+	         "\n[NEOTF] Version %s - %s - type 'ntf_help' for help\n\n",
+	         "1.9.0", "http://www.planetneotf.com");
+
+	CLIENT_PRINTF(pEntity, print_console, tString);
 }

@@ -339,6 +339,11 @@ extern char *UTIL_dtos4( int d );
 // Writes message to console with timestamp and FragLog header.
 extern void			UTIL_LogPrintf( char *fmt, ... );
 
+// Recursive entvars_t dump to the server log. Symbol is
+// UTIL_DumpEntity__FP7edict_si -- edict_s *, NOT const, and an int. The int is
+// a leading-space COUNT, not a depth; it grows by 5 per level of recursion.
+extern void			UTIL_DumpEntity( edict_t *pEntity, int iIndent );   // 0012b204
+
 // Sorta like FInViewCone, but for nonmonsters. 
 extern float UTIL_DotPoints ( const Vector &vecSrc, const Vector &vecCheck, const Vector &vecDir );
 

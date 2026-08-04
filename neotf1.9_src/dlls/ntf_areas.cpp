@@ -80,7 +80,10 @@ void UTIL_BuildFileName(char *dest, char *dir, char *file, int mode){
 // even-odd crossing test against the four edges. Note this is a 2D test --
 // height is resolved by AreaInsideClosest() below, not here.
 //-----------------------------------------------------------------------------
-bool AreaInside(const edict_t *pEntity, int i)
+// Signature note: the shipped symbol is AreaInside__FP7edict_si -- "P7edict_s",
+// NOT "PC7edict_s". Both this and AreaInsideClosest take a NON-const edict_t *.
+// ntf_admin.h:363 already had it right; neotf.h:552-553 still says const.
+bool AreaInside(edict_t *pEntity, int i)
 {
 	bool inside = false;
 
@@ -146,11 +149,39 @@ bool AreaInside(const edict_t *pEntity, int i)
 }
 
 //-----------------------------------------------------------------------------
+// AreaInsideClosest @ 0009b600 (320 bytes).
+//
 // Of all areas containing pEntity in XY, return the one whose vertical mid
 // point is nearest the player's origin. -1 if none. This is what disambiguates
 // stacked areas (a spiral over water, etc).
+//
+// Verified instruction by instruction against the listing:
+//   0009b624  edi = areas+0x14 (b.z), 0009b64e edx = areas+8 (a.z),
+//             0009b665 areas+0x20 (c.z), 0009b67b areas+0x2c (d.z);
+//             loop stride 0x134 == 308 == sizeof(area_t)  @ 0009b718
+//   0009b658  and ah,45h / jnz            -> a.z > b.z   (min accumulator)
+//   0009b66d  and ah,45h / cmp ah,1       -> c.z < min
+//   0009b681  and ah,45h / cmp ah,1       -> d.z < min
+//   0009b694  and ah,45h / cmp ah,1       -> a.z < b.z   (max accumulator)
+//   0009b6a8  and ah,45h / jnz            -> c.z > max
+//   0009b6b7  and ah,45h / jnz            -> d.z > max
+//   0009b6c6  fsub st(1),st = max-min, fmul flt_13822C (= 0.5f, read out of
+//             the ELF at VA 13822c), faddp -> min + (max-min)*0.5
+//   0009b6d5  fsub [edx+90h] -- edict+0x90 is pev+0x10, origin.z; this is the
+//             independent confirmation that edict_t::v sits at 0x80
+//   0009b703  and ah,45h / cmp ah,1       -> dist < best (STRICT)
+//   flt_138228 (the initial best) is 9999.0f.
+//
+// FAITHFUL QUIRK: the binary does NOT compare floats here. At 0009b6db it
+// reloads the x87 control word with |0x0C00 (round toward zero) and fistp's
+// the vertical delta into an int, negates it if negative (0009b6f7..0009b6fb),
+// then fild's it back (0009b700) before the compare. So the distance is
+// TRUNCATED TO A WHOLE UNIT. That quantisation is observable: two stacked
+// areas whose mid points are 3.2 and 3.9 units away both score 3, and the
+// strict "<" at 0009b703 keeps the FIRST of them. The float version this file
+// used to carry would have picked the second. Reproduced, not fixed.
 //-----------------------------------------------------------------------------
-int AreaInsideClosest(const edict_t *pEntity)
+int AreaInsideClosest(edict_t *pEntity)
 {
 	int index = -1;
 	float distance = 9999.0;
@@ -169,8 +200,13 @@ int AreaInsideClosest(const edict_t *pEntity)
 			if(areas[i].c.z > hz) hz = areas[i].c.z;
 			if(areas[i].d.z > hz) hz = areas[i].d.z;
 
-			// mid point between hz and lz, measured from the player
-			float a = (float)fabs((hz - lz) / 2 + lz - pEntity->v.origin.z);
+			// mid point between hz and lz, measured from the player, then
+			// truncated toward zero and made positive -- see the note above.
+			int iDist = (int)(lz + (hz - lz) * 0.5f - pEntity->v.origin.z);
+			if(iDist < 0)
+				iDist = -iDist;
+
+			float a = (float)iDist;
 			if(a < distance)
 			{
 				distance = a;
@@ -183,16 +219,205 @@ int AreaInsideClosest(const edict_t *pEntity)
 }
 
 //-----------------------------------------------------------------------------
+// AreaDefPointFindNearest @ 0009b740 (711 bytes).
+//
+// Find the area whose corner `iCorner` (1 = a, 2 = b, 4 = c, 8 = d -- the same
+// A_FL_* bit numbering) is nearest to the player, within flRadius, and visible
+// from the player's eye. -1 if none.
+//
+// Evidence:
+//   0009b790  cmp dword [esi+130h],0 / jl  -- 0x130 == 304 == area_t::flags,
+//             SIGNED >= 0. This gate can never fire for a well formed area
+//             file (flags only ever holds A_FL_1..A_FL_4), so it is a no-op in
+//             practice. FoxBot presumably meant a per-corner bit test. Kept as
+//             written -- reproducing the dead test, not the intent.
+//   0009b7a3/0009b800/... four independent `cmp [ebp+arg_8],N` blocks for
+//             1 / 2 / 4 / 8; each one is a plain `if`, not an else-if, so an
+//             iCorner of e.g. 3 would fall through both and keep the LAST hit.
+//   0009b920  fucomp / and ah,45h / cmp ah,40h / jz skip  -> proceed when the
+//             distance is != 9999.0, i.e. one of the four blocks ran
+//   0009b930  and ah,45h / cmp ah,1 / jnz skip            -> dist < best
+//   0009b940  and ah,45h / cmp ah,1 / jnz skip            -> dist < flRadius
+//   0009b95d  start = origin (edict+0x88) + view_ofs (edict+0x1f4)
+//   0009b98b  the trace entity is edict+0x288 == pev->pContainingEntity
+//   0009b9c4  and ah,05h / jnz skip  (no cmp)             -> flFraction >= 1.0
+//-----------------------------------------------------------------------------
+int AreaDefPointFindNearest(edict_t *pEntity, float flRadius, int iCorner)
+{
+	if(num_areas <= 0)
+		return -1;
+
+	int   index = -1;
+	float best  = 9999.0;
+
+	for(int i = 0; i < num_areas; i++)
+	{
+		if(areas[i].flags < 0)          // 0009b790 -- see note above
+			continue;
+
+		float  distance = 9999.0;
+		Vector corner(0, 0, 0);
+
+		if(iCorner == 1)
+		{
+			corner   = areas[i].a;
+			distance = (float)sqrt((areas[i].a.x - pEntity->v.origin.x) * (areas[i].a.x - pEntity->v.origin.x) +
+			                       (areas[i].a.y - pEntity->v.origin.y) * (areas[i].a.y - pEntity->v.origin.y) +
+			                       (areas[i].a.z - pEntity->v.origin.z) * (areas[i].a.z - pEntity->v.origin.z));
+		}
+		if(iCorner == 2)
+		{
+			corner   = areas[i].b;
+			distance = (float)sqrt((areas[i].b.x - pEntity->v.origin.x) * (areas[i].b.x - pEntity->v.origin.x) +
+			                       (areas[i].b.y - pEntity->v.origin.y) * (areas[i].b.y - pEntity->v.origin.y) +
+			                       (areas[i].b.z - pEntity->v.origin.z) * (areas[i].b.z - pEntity->v.origin.z));
+		}
+		if(iCorner == 4)
+		{
+			corner   = areas[i].c;
+			distance = (float)sqrt((areas[i].c.x - pEntity->v.origin.x) * (areas[i].c.x - pEntity->v.origin.x) +
+			                       (areas[i].c.y - pEntity->v.origin.y) * (areas[i].c.y - pEntity->v.origin.y) +
+			                       (areas[i].c.z - pEntity->v.origin.z) * (areas[i].c.z - pEntity->v.origin.z));
+		}
+		if(iCorner == 8)
+		{
+			corner   = areas[i].d;
+			distance = (float)sqrt((areas[i].d.x - pEntity->v.origin.x) * (areas[i].d.x - pEntity->v.origin.x) +
+			                       (areas[i].d.y - pEntity->v.origin.y) * (areas[i].d.y - pEntity->v.origin.y) +
+			                       (areas[i].d.z - pEntity->v.origin.z) * (areas[i].d.z - pEntity->v.origin.z));
+		}
+
+		if(distance == 9999.0)
+			continue;
+		if(!(distance < best))
+			continue;
+		if(!(distance < flRadius))
+			continue;
+
+		TraceResult tr;
+		UTIL_TraceLine(pEntity->v.origin + pEntity->v.view_ofs, corner,
+		               ignore_monsters, pEntity->v.pContainingEntity, &tr);
+
+		if(tr.flFraction >= 1.0)
+		{
+			best  = distance;
+			index = i;
+		}
+	}
+
+	return index;
+}
+
+//-----------------------------------------------------------------------------
+// AreaDefPrintInfo @ 0009bf54 (740 bytes). The body of the "area" command.
+//
+// First: if the player is standing inside an area, print its index and all
+// four per-team names. The four name reads are at 0009bfd7 / 0009c00b /
+// 0009c03f / 0009c073 and use areas+0x30 / +0x70 / +0xb0 / +0xf0 -- i.e. the
+// SAME base+offsets as NeoTFGetAreaByTeam, confirming namea..named.
+//
+// Then: if the player is within 50 units of a defined corner (and can see it),
+// print the area index and which corner it is. The four probes are strictly
+// nested else-branches in the binary -- corner 1 wins over 2 wins over 4 wins
+// over 8 -- and each one RETURNS, so at most one corner line is ever printed.
+//
+// The binary calls the edict_t * flavour of ClientPrint with msg_dest 1
+// (HUD_PRINTNOTIFY). This file already routes through the entvars_t * flavour
+// that util.cpp actually defines; same message, same destination.
+//
+// FAITHFUL QUIRK: the first block uses snprintf(s, 0x3FC, ...) but the corner
+// blocks use a bare sprintf() into the same 1024-byte buffer (0009c0a4 etc).
+// Reproduced.
+//-----------------------------------------------------------------------------
+void AreaDefPrintInfo(edict_t *pEntity)
+{
+	char s[1024];
+	int  i;
+
+	i = AreaInsideClosest(pEntity);
+
+	if(i != -1)
+	{
+		snprintf(s, 0x3FC, "Area %d of %d total\n", i, num_areas);
+		ClientPrint(&pEntity->v, HUD_PRINTNOTIFY, s);
+		snprintf(s, 0x3FC, "Name1 = %s\n", areas[i].namea);
+		ClientPrint(&pEntity->v, HUD_PRINTNOTIFY, s);
+		snprintf(s, 0x3FC, "Name2 = %s\n", areas[i].nameb);
+		ClientPrint(&pEntity->v, HUD_PRINTNOTIFY, s);
+		snprintf(s, 0x3FC, "Name3 = %s\n", areas[i].namec);
+		ClientPrint(&pEntity->v, HUD_PRINTNOTIFY, s);
+		snprintf(s, 0x3FC, "Name4 = %s\n", areas[i].named);
+		ClientPrint(&pEntity->v, HUD_PRINTNOTIFY, s);
+	}
+
+	i = AreaDefPointFindNearest(pEntity, 50.0, A_FL_1);
+	if(i != -1)
+	{
+		sprintf(s, "Area %d of %d total\n", i, num_areas);
+		ClientPrint(&pEntity->v, HUD_PRINTNOTIFY, s);
+		ClientPrint(&pEntity->v, HUD_PRINTNOTIFY, "Area corner 1\n");
+		return;
+	}
+
+	i = AreaDefPointFindNearest(pEntity, 50.0, A_FL_2);
+	if(i != -1)
+	{
+		sprintf(s, "Area %d of %d total\n", i, num_areas);
+		ClientPrint(&pEntity->v, HUD_PRINTNOTIFY, s);
+		ClientPrint(&pEntity->v, HUD_PRINTNOTIFY, "Area corner 2\n");
+		return;
+	}
+
+	i = AreaDefPointFindNearest(pEntity, 50.0, A_FL_3);
+	if(i != -1)
+	{
+		sprintf(s, "Area %d of %d total\n", i, num_areas);
+		ClientPrint(&pEntity->v, HUD_PRINTNOTIFY, s);
+		ClientPrint(&pEntity->v, HUD_PRINTNOTIFY, "Area corner 3\n");
+		return;
+	}
+
+	i = AreaDefPointFindNearest(pEntity, 50.0, A_FL_4);
+	if(i != -1)
+	{
+		sprintf(s, "Area %d of %d total\n", i, num_areas);
+		ClientPrint(&pEntity->v, HUD_PRINTNOTIFY, s);
+		ClientPrint(&pEntity->v, HUD_PRINTNOTIFY, "Area corner 4\n");
+	}
+}
+
+//-----------------------------------------------------------------------------
+// NeoTFGetAreaByTeam @ 0009c238 (265 bytes).
+//
 // Return team's name for area i, or "unknown location".
 //
-// The four names live at area+48/+112/+176/+240 for teams 1..4 respectively.
-// An empty name also yields "unknown location".
+// LAYOUT, SETTLED FROM THE BINARY -- there is NO record overrun here. The four
+// lea's that build the source pointer are:
+//     0009c27e  lea eax, (areas+30h)[eax*4]   team 1
+//     0009c295  lea eax, (areas+70h)[eax*4]   team 2
+//     0009c2ae  lea eax, (areas+0B0h)[eax*4]  team 3
+//     0009c2c5  lea eax, (areas+0F0h)[eax*4]  team 4
+// with eax already holding index*77 (the 8d04d2 / 8d0442 / 8d0482 chain), so
+// the scale-4 lea makes it index*308. The four displacements are 48 / 112 /
+// 176 / 240, exactly namea / nameb / namec / named of a 308-byte record; the
+// last one ends at 240+64 = 304, which is where area_t::flags starts. Any
+// reading in which "the base is areas+112" would put team 4 at +304 is simply
+// the wrong base -- IDA's byte_16FA70 IS areas+0x30, not areas+0x70.
 //
-// DEVIATION FROM 1.9.0: the shipped NeoTFGetAreaByTeam() builds the string in
-// a stack local and returns a pointer to it, which is undefined behaviour that
-// happens to work under GCC 2.95 because every caller copies the result
-// immediately. A function-static buffer is used here instead -- same observable
-// behaviour for all existing callers, without the UB.
+// An empty name also yields "unknown location": the binary open-codes strlen
+// over the destination (0009c2f6..0009c31b) and compares the end pointer with
+// the start (0009c31c), which is just dest[0] == '\0'.
+//
+// TWO DEVIATIONS, both deliberate:
+//  1. The shipped function builds the string in a 128-byte stack local at
+//     ebp-0x80 and returns it (mov eax,edx at 0009c338). That is undefined
+//     behaviour with no behaviour to be faithful to -- it only works under GCC
+//     2.95 because every caller copies immediately. A function-static buffer
+//     is used instead.
+//  2. strncpy() with n = 0x3F does not terminate, and the binary never writes
+//     a terminator either -- a 63+ character area name would run into whatever
+//     the stack happened to hold. The explicit dest[63] = '\0' below closes
+//     that, again because the original has no defined behaviour to copy.
 //-----------------------------------------------------------------------------
 char *NeoTFGetAreaByTeam(int team, int index)
 {

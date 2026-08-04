@@ -152,7 +152,11 @@ extern void         NeoTFTalkEntity(edict_t *pEntity, char *pszMessage);        
 extern char        *NeoTFGetTeamName(int iTeam);                                             // 0010e704
 extern edict_t     *NeoTFFindEntityForward(edict_t *pEntity);                                // 000b1464
 extern float        NeoTFGetEntityHealthPercent(float flHealth, int iMax);                   // 0010e730
-extern int          NeoTFSendStatusBarText(edict_t *pEntity, char *pszText, int a, int b);   // 0010f42c
+// void, not int: 0010f42c has a single exit at 0010f617 and nothing sets eax
+// deliberately before it -- the last write is `mov byte [EntInfo+11h][eax*4],0`
+// at 0010f606, where eax is an index. Return types are not mangled, so the
+// disassembly is the only evidence. ntf_specials.h had this right.
+extern void         NeoTFSendStatusBarText(edict_t *pEntity, char *pszText, int a, int b);   // 0010f42c
 extern bool         NeoTFIsPlayer(edict_t *pEntity);                                         // 00111cb0
 extern bool         NeoTFIsFeignedSpy(edict_t *pEntity);                                     // 00113070
 extern bool         NeoTFIsInvulnerable(edict_t *pEntity);                                   // 0011093c
@@ -168,7 +172,10 @@ extern void         NeoTFKillSkullTrail(edict_t *pEntity);                      
 extern void         NeoTFAddSkullTrail(edict_t *pEntity);                                    // 0010c7e0
 extern void         NeoTFAddDHelixTrailToEntity(edict_t *pEntity, Vector vecA, Vector vecB, Vector vecC, int iWidth, bool bFlag, float flLife); // 001090cc
 extern void         NeoTFExecClientCommand(edict_t *pEntity, char *pszCommand);              // 00113188
-extern int          NeoTFKillThisPlayer(edict_t *pEntity, int iReason);                      // 000c5914
+// void, not int: 000c5914 has a single exit at 000c5b73 and the instruction
+// before the epilogue is a call to m_DispatchTouch, so eax holds that call's
+// leftover, not a value. ntf_admin.h had this right.
+extern void         NeoTFKillThisPlayer(edict_t *pEntity, int iReason);                      // 000c5914
 extern bool         ComW(const char *pszCommand);                                            // 000b0eec
 // INFERRED return type: NeoTFCrowbarTouch subtracts the value this leaves in
 // st0 from the victim's health, so it hands back the damage actually dealt

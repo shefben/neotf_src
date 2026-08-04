@@ -355,7 +355,23 @@ typedef struct entbool_s
     char Frozen;                //   9 (R) NeoTFFreezeThrower / ...Think
     char unk_10;                //  10
     char AirPodOut;             //  11 (R) NeoTFAirPodDeploy / ...Think
-    char SnarksOut;             //  12 (R) NeoTFSnarkDeploy / ...HuntThink
+    // Was "SnarksOut", which was wrong: nothing about it tracks whether snarks
+    // exist. It is the snark-CAM view flag -- set at 000bbc5d on +snarkcam,
+    // cleared at 000bbdd9 on -snarkcam, force-cleared by NeoTFPlayerPreThink
+    // @000ef75c, and read by NeoTFPlayerView.
+    //
+    // NeoTFSnarkHuntThink ALSO clears it, on two teardown paths (the snark is
+    // destroyed while its owner is watching through it). Both are stores
+    // through a base register loaded once at 000bbfe9 / 000bd172 --
+    // `mov ebx, offset EntBool+0Ch` -- with the store itself carrying no
+    // relocation of its own.
+    //
+    // That is the caveat on the .rel.text-addend method used to settle this
+    // field: it enumerates relocations, and a function that loads the table
+    // base into a register once and then stores through it contributes exactly
+    // ONE relocation for any number of accesses. Read/write classification from
+    // that single site is unreliable -- confirm against the listing.
+    char SnarkCamOn;            //  12 (R) NeoTFSnarkDeploy / ...HuntThink
     char unk_13;                //  13 (I) NTF_RestockTouch / NeoTFFlashGren
     char unk_14;                //  14
     char DrivingVehicle;        //  15 (R) NTF_BansheeThink / NTF_TankThink set it
@@ -592,6 +608,20 @@ extern char *NeoTFGetTeamName(int iTeam);		// 0010e704
 // Three consumers (ntf_admin, ntf_multigun, ntf_specials), so it lives here
 // rather than being re-declared in each of their headers.
 extern void UTIL_EmitPlayerPainSound(edict_t *pEntity);		// 001143e8
+
+// Eleven callers spread over five subsystems -- hoisted here for the same
+// reason. The third parameter really is a bool: the shipped symbol is
+// UTIL_IsSubstring__FPCcT0b, and `b` is bool where `i` would be int.
+extern bool UTIL_IsSubstring(const char *pszHaystack, const char *pszNeedle,
+                             bool bEnable);			// 0012c348
+
+// The fvox number-to-sentence family, defined in util.cpp. UTIL_FvoxGetTime
+// lives in ntf_admin.cpp and stands on these.
+extern char *UTIL_FvoxDigits(int iValue);			// 0012d1d4
+extern char *UTIL_FvoxTens(int iValue);				// 0012d2d4
+extern char *UTIL_FvoxTeens(int iValue);			// 0012d440
+extern char *UTIL_FvoxHundreds(int iValue);			// 0012d5b0
+extern char *UTIL_FvoxGetNumber(int iValue, bool bNoPrefix);	// 0012d63c
 
 typedef struct modcmd_s
 {

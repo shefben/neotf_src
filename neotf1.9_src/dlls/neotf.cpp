@@ -770,16 +770,57 @@ int NeoTFClientCommand(edict_t *pEntity)
     // its own NeoTFIsAuthorized(AUTH_LLAMACTRL) check, so it is safe here.
     // Revisit the exact ordering when NeoTFClientCommand is ported properly.
     // -----------------------------------------------------------------------
+    // "ntf_impulse" @ 000f67df is the earliest command word in the 1.9 body --
+    // offset +0x197, before the caged trap and before the mp3 block. It has no
+    // gate and no early-out. Lifted into ntf_admin.cpp.
+    NeoTF_ImpulseCommand(pEntity);
+
     if(CVAR_GET_FLOAT("ntf_feature_hlmp3"))
     {
-    	// TODO(1.9 port): NTF_GetHLmp3(pEntity) precedes this at 000f765d.
+    	// NTF_GetHLmp3 @ 00115be0 is called first, at 000f765d, and returns
+    	// void -- it is not an early-out, so the playlist check still runs.
+    	NTF_GetHLmp3(pEntity);
     	if(NTF_MP3Playlist(pEntity))
         	return 1;
     }
 
+    // The caged-player trap. This has to run before any of the ~45 command
+    // words it lists reaches its real handler, which is where the binary puts
+    // it too (pseudo lines 1035..1175, gated on EntTimes[].LlamaTime != 0).
+    if(NeoTF_CagedCommandKill(pEntity))
+        return 1;
+
+    // menuselect. TWO blocks in the binary: the per-class one at 000f68d0
+    // gated on EntBool.MenuA, the admincam one at 000f6ff0 gated on MenuB.
+    // Class first, matching the binary's order.
+    if(NeoTF_ClassMenuSelect(pEntity))
+        return 1;
+    if(NeoTF_AdminCamMenuSelect(pEntity))
+        return 1;
+
+    // "say"/"say_team" gag check @ 000f71cd, immediately after the admincam
+    // menuselect block in the binary. A gagged player's chat is swallowed:
+    // 000f7235 loads eax=1 before the epilogue, so NeoTFClientCommand returns
+    // 1 and TFC never sees the command.
+    if(NeoTF_SayGagCheck(pEntity))
+        return 1;
+
+    // The message commands sit OUTSIDE the FEAT_ADMIN gate in the binary --
+    // they are at 000F8BE4, well before the 000f76fe admin test -- because
+    // every player can read and reply to messages left for them.
+    if(NeoTF_AdminMsgCommand(pEntity))
+        return 1;
+
+    // NeoTFTogglemenu @ 000ba60c sits immediately before the FEAT_ADMIN test
+    // in the binary, under its own Features2 gate. It returns void -- it is
+    // not an early-out -- so the admin block still runs after it.
+    if(Features2 & FEAT2_TOGGLEMENU)
+    	NeoTFTogglemenu(pEntity);
+
     if(Features & FEAT_ADMIN)
     {
     	// TODO(1.9 port): NeoTFRemoteDeployElvis(pEntity) precedes this at 000f770e.
+    	//   Owned by the specials agent (remotes/apache/osprey/hellfire group).
     	if(NeoTF_AdminCommands(pEntity))
         	return 1;
     	if(NeoTF_AdminCvarCommand(pEntity))
@@ -1658,226 +1699,6 @@ bool NeoTFAMMThink(edict_t *pEntity)
 
 }
 
-void NeoTFMultigunBuild(edict_t *pEntity)
-{
-	if((FStrEq(Cmd_Argv(0), "buildmultigun") || FStrEq(Cmd_Argv(0), "_special2")) && (!pEntity->v.deadflag) && (EntInfo[ENTINDEX(pEntity)].UsedMultigun<1))
-    {
-     	TraceResult tr;
-        UTIL_MakeVectors(pEntity->v.v_angle);
-        UTIL_TraceLine(pEntity->v.origin, pEntity->v.origin + Vector(gpGlobals->v_forward.x*64, gpGlobals->v_forward.y*64, 0), dont_ignore_monsters, pEntity, &tr);
-        if(tr.flFraction==1.0 && UTIL_CheckBox(tr.vecEndPos, Vector(32, 32, 64)))
-        {
-	    	if(pEntity->v.armorvalue >= MULTIGUN_REQUIREDARMOR)
-	        {
-	        	pEntity->v.armorvalue -= MULTIGUN_REQUIREDARMOR;
-	 			EMIT_SOUND(pEntity, CHAN_ITEM, "weapons/building.wav", 1, ATTN_NORM);
-	 	    	edict_t *pMultigun;
-		        pMultigun = CREATE_NAMED_ENTITY(MAKE_STRING("info_target"));
-		        DispatchSpawn(pMultigun);
-		        pMultigun->v.origin = tr.vecEndPos; // - Vector(gpGlobals->v_forward.x*16, gpGlobals->v_forward.y*16, 0);
-		        pMultigun->v.angles = pEntity->v.v_angle;
-		        pMultigun->v.angles.x = 0;
-                pMultigun->v.angles.z = 0;
-                pMultigun->v.angles.y += 180; // Face the player
-                if(pMultigun->v.angles.y >= 360) pMultigun->v.angles.z -= 360;
-		        UTIL_MakeVectors(pEntity->v.v_angle);
-		        pMultigun->v.velocity = Vector(0, 0, 0);
-		        pMultigun->v.euser1 = pEntity;
-		        //pMultigun->v.owner = pEntity;
-		        pMultigun->v.takedamage = DAMAGE_YES;
-		        pMultigun->v.health = 100000;
-		        pMultigun->v.movetype = MOVETYPE_TOSS;
-		        pMultigun->v.solid = SOLID_BBOX;
-		        pMultigun->v.team = pEntity->v.team;
-		        SET_MODEL(pMultigun, "models/sentry.mdl");
-				UTIL_SetSize(VARS(pMultigun), Vector(-16, -16, 0), Vector(16, 16, 64));
-		        pMultigun->v.classname = MAKE_STRING("ntf_multigun");
-		        pMultigun->v.nextthink = gpGlobals->time;
-		        EntInfo[ENTINDEX(pEntity)].UsedMultigun++;
-
-                pMultigun->v.rendermode = kRenderTransAdd;
-                pMultigun->v.renderfx = kRenderFxNone;
-                pMultigun->v.renderamt = 128;
-	        }
-	        else
-	        {
-		        CBaseEntity *pCEntity;
-		        pCEntity = CBaseEntity::Instance(pEntity);
-		        pCEntity->PrintTalk("> You need 50 armor to build this.\n");
-	        }
-        }
-        return;
-	}
-
-	if((FStrEq(Cmd_Argv(0), "buildmultigun") || FStrEq(Cmd_Argv(0), "_special2")) && (EntInfo[ENTINDEX(pEntity)].UsedMultigun >= 1) && !pEntity->v.deadflag)
-    {
-    	CBaseEntity *pCEntity;
-        pCEntity = CBaseEntity::Instance(pEntity);
-        pCEntity->PrintTalk("> You already have a multigun.\n");
-        return;
-    }
-
-    if(FStrEq(Cmd_Argv(0), "detmultigun"))
-    {
-    	CBaseEntity *pCMultigun;
-        edict_t *pBomb;
-        pCMultigun = NULL;
-        EntInfo[ENTINDEX(pEntity)].UsedMultigun = 0;
-        while(pCMultigun = UTIL_FindEntityByClassname(pCMultigun, "ntf_multigun"))
-        {
-        	if(pCMultigun->pev->euser1 == pEntity)
-            {
-            	pCMultigun->pev->flags |= FL_KILLME;
-                pBomb = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-                DispatchSpawn(pBomb);
-                pBomb->v.origin = pCMultigun->pev->origin;
-                pBomb->v.velocity = Vector(0,0,0);
-                pBomb->v.dmg = 100;
-                pBomb->v.owner = pEntity;
-                pBomb->v.effects |= EF_NODRAW;
-                pBomb->v.nextthink = gpGlobals->time;
-                pBomb->v.classname = MAKE_STRING("ntf_multigun_detonation");
-                CBaseEntity *pCPlayer;
-                pCPlayer = CBaseEntity::Instance(pEntity);
-                pCPlayer->PrintTalk("> Your multigun was destroyed.\n");
-            }
-        }
-
-        while(pCMultigun = UTIL_FindEntityByClassname(pCMultigun, "ntf_flamegun"))
-        {
-        	if(pCMultigun->pev->euser1 == pEntity)
-            {
-            	pCMultigun->pev->flags |= FL_KILLME;
-                pBomb = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-                DispatchSpawn(pBomb);
-                pBomb->v.origin = pCMultigun->pev->origin;
-                pBomb->v.velocity = Vector(0,0,0);
-                pBomb->v.dmg = 100;
-                pBomb->v.owner = pEntity;
-                pBomb->v.effects |= EF_NODRAW;
-                pBomb->v.nextthink = gpGlobals->time;
-                pBomb->v.classname = MAKE_STRING("ntf_multigun_detonation");
-                CBaseEntity *pCPlayer;
-                pCPlayer = CBaseEntity::Instance(pEntity);
-                pCPlayer->PrintTalk("> Your multigun was destroyed.\n");
-            }
-        }
-
-        while(pCMultigun = UTIL_FindEntityByClassname(pCMultigun, "ntf_teslacoil"))
-        {
-        	if(pCMultigun->pev->euser1 == pEntity)
-            {
-            	pCMultigun->pev->flags |= FL_KILLME;
-                pBomb = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-                DispatchSpawn(pBomb);
-                pBomb->v.origin = pCMultigun->pev->origin;
-                pBomb->v.velocity = Vector(0,0,0);
-                pBomb->v.dmg = 100;
-                pBomb->v.owner = pEntity;
-                pBomb->v.effects |= EF_NODRAW;
-                pBomb->v.nextthink = gpGlobals->time;
-                pBomb->v.classname = MAKE_STRING("ntf_multigun_detonation");
-                CBaseEntity *pCPlayer;
-                pCPlayer = CBaseEntity::Instance(pEntity);
-                pCPlayer->PrintTalk("> Your multigun was destroyed.\n");
-            }
-        }
-
-        while(pCMultigun = UTIL_FindEntityByClassname(pCMultigun, "ntf_grenlauncher"))
-        {
-        	if(pCMultigun->pev->euser1 == pEntity)
-            {
-            	pCMultigun->pev->flags |= FL_KILLME;
-                pBomb = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-                DispatchSpawn(pBomb);
-                pBomb->v.origin = pCMultigun->pev->origin;
-                pBomb->v.velocity = Vector(0,0,0);
-                pBomb->v.dmg = 100;
-                pBomb->v.owner = pEntity;
-                pBomb->v.effects |= EF_NODRAW;
-                pBomb->v.nextthink = gpGlobals->time;
-                pBomb->v.classname = MAKE_STRING("ntf_multigun_detonation");
-                CBaseEntity *pCPlayer;
-                pCPlayer = CBaseEntity::Instance(pEntity);
-                pCPlayer->PrintTalk("> Your multigun was destroyed.\n");
-            }
-        }
-        while(pCMultigun = UTIL_FindEntityByClassname(pCMultigun, "ntf_rocklauncher"))
-        {
-        	if(pCMultigun->pev->euser1 == pEntity)
-            {
-            	pCMultigun->pev->flags |= FL_KILLME;
-                pBomb = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-                DispatchSpawn(pBomb);
-                pBomb->v.origin = pCMultigun->pev->origin;
-                pBomb->v.velocity = Vector(0,0,0);
-                pBomb->v.dmg = 100;
-                pBomb->v.owner = pEntity;
-                pBomb->v.effects |= EF_NODRAW;
-                pBomb->v.nextthink = gpGlobals->time;
-                pBomb->v.classname = MAKE_STRING("ntf_multigun_detonation");
-                CBaseEntity *pCPlayer;
-                pCPlayer = CBaseEntity::Instance(pEntity);
-                pCPlayer->PrintTalk("> Your multigun was destroyed.\n");
-            }
-        }
-
-        while(pCMultigun = UTIL_FindEntityByClassname(pCMultigun, "ntf_lrlauncher"))
-        {
-        	if(pCMultigun->pev->euser1 == pEntity)
-            {
-            	pCMultigun->pev->flags |= FL_KILLME;
-                pBomb = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-                DispatchSpawn(pBomb);
-                pBomb->v.origin = pCMultigun->pev->origin;
-                pBomb->v.velocity = Vector(0,0,0);
-                pBomb->v.dmg = 100;
-                pBomb->v.owner = pEntity;
-                pBomb->v.effects |= EF_NODRAW;
-                pBomb->v.nextthink = gpGlobals->time;
-                pBomb->v.classname = MAKE_STRING("ntf_multigun_detonation");
-                CBaseEntity *pCPlayer;
-                pCPlayer = CBaseEntity::Instance(pEntity);
-                pCPlayer->PrintTalk("> Your multigun was destroyed.\n");
-            }
-        }
-
-        return;
-    }
-}
-
-bool NeoTFMultigunThink(edict_t *pEntity)
-{
-	// NOTE: As well as being used by multiguns, all guns derived from multiguns use this think code as well, after their standard think
-
-	// Check it isn't dead
-    if(FNullEnt(pEntity->v.euser1) || pEntity->v.euser1->free || (pEntity->v.health <= (100000-MULTIGUN_HEALTH)) || (pEntity->v.team != pEntity->v.euser1->v.team) || (pEntity->v.euser1->v.playerclass!=CLASS_ENGINEER))
-    {
-		edict_t *pBomb;
-		if(EntInfo[ENTINDEX(pEntity->v.euser1)].UsedMultigun>0) EntInfo[ENTINDEX(pEntity->v.euser1)].UsedMultigun--;
-		pBomb = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-		DispatchSpawn(pBomb);
-		pBomb->v.origin = pEntity->v.origin;
-		pBomb->v.velocity = Vector(0,0,0);
-		pBomb->v.dmg = 100;
-		pBomb->v.owner = pEntity->v.euser1;
-		pBomb->v.effects |= EF_NODRAW;
-		pBomb->v.nextthink = gpGlobals->time;
-		pBomb->v.classname = MAKE_STRING("ntf_multigun_detonation");
-		pEntity->v.flags |= FL_KILLME;
-        if(!FNullEnt(pEntity->v.euser1) && !pEntity->v.euser1->free)
-        {
-			CBaseEntity *pCPlayer;
-			pCPlayer = CBaseEntity::Instance(pEntity->v.euser1);
-			pCPlayer->PrintTalk("> Your multigun was destroyed.\n");
-        }
-    }
-
-    pEntity->v.nextthink = gpGlobals->time + 0.1;
-
-    return 1;
-}
-
 bool NeoTFLocation(edict_t *pEntity)
 {
 	// Search the say or say_team string for %l and replace with the player's location
@@ -2368,51 +2189,6 @@ void NeoTFFlamegunBuild(edict_t *pPlayer, edict_t *pMultigun)
 	pMultigun->v.renderamt = 255;
 }
 
-bool NeoTFFlamegunThink(edict_t *pEntity)
-{
-	CBaseEntity *pCClosest = NULL;
-    int ClosestRange = 8192;
-    CBaseEntity *pCEnemy = NULL;
-    TraceResult tr;
-
-	// Shoot at nearest player
-
-    if(gpGlobals->time > pEntity->v.fuser1)
-    {
-	    while(pCEnemy = UTIL_FindEntityByClassname(pCEnemy, "player"))
-        {
-        	UTIL_TraceLine(pEntity->v.origin, pCEnemy->pev->origin, dont_ignore_monsters, pEntity, &tr);
-            if((tr.pHit == pCEnemy->edict()) && ((pCEnemy->pev->origin - pEntity->v.origin).Length() < ClosestRange)  )// && (pEntity->v.team != pCEnemy->pev->team) && !(TeamAlly[pEntity->v.team-1] & (1<<pCEnemy->pev->team))))
-            {
-            	ClosestRange = (pCEnemy->pev->origin - pEntity->v.origin).Length();
-                pCClosest = pCEnemy;
-            }
-        }
-
-        if(pCClosest && (ClosestRange < FLAMEGUN_RANGE))
-        {
-        	edict_t *pFlames;
-        	pCEnemy = pCClosest;
-            pFlames = CREATE_NAMED_ENTITY(MAKE_STRING("tf_flamethrower_burst"));
-            DispatchSpawn(pFlames);
-            pFlames->v.origin = pEntity->v.origin + Vector(0,0,32) + (pCEnemy->pev->origin - (pEntity->v.origin + Vector(0,0,32))).Normalize() * 32;
-            pFlames->v.velocity = (pCEnemy->pev->origin - (pEntity->v.origin + Vector(0,0,32))).Normalize() * 800;
-            // pFlames->v.owner = pEntity->v.euser1;
-            SET_MODEL(pFlames, "sprites/fthrow.spr");
-            pFlames->v.effects &= ~EF_NODRAW;
-            EMIT_SOUND(pEntity, CHAN_WEAPON, "weapons/flmfire2.wav", 1, ATTN_NORM);
-            // pFlames->v.nextthink = gpGlobals->time + 0.1;
-
-        }
-
-        pEntity->v.fuser1 = gpGlobals->time + FLAMEGUN_INTERVAL;
-    }
-
-    NeoTFMultigunThink(pEntity); // Do all the standard things as well
-    pEntity->v.nextthink = gpGlobals->time + 0.1; // its nexthink is handled by NeoTFMultigunThink
-	return 1;
-}
-
 void NeoTFTeslaCoilBuild(edict_t *pPlayer, edict_t *pMultigun)
 {
 	pMultigun->v.classname = MAKE_STRING("ntf_teslacoil");
@@ -2433,164 +2209,6 @@ void NeoTFTeslaCoilBuild(edict_t *pPlayer, edict_t *pMultigun)
     	SET_MODEL(pMultigun, "avatar-x/avadd44.avfil");
 		UTIL_SetSize(VARS(pMultigun), Vector(-16, -16, 0), Vector(16, 16, 64));
     }
-}
-
-bool NeoTFTeslaCoilThink(edict_t *pEntity)
-{
-	CBaseEntity *pCClosest = NULL;
-    int ClosestRange = 8192;
-    CBaseEntity *pCEnemy = NULL;
-    TraceResult tr;
-
-	// Shoot at nearest player
-
-    if(gpGlobals->time > pEntity->v.fuser1)
-    {
-	    while(pCEnemy = UTIL_FindEntityByClassname(pCEnemy, "player"))
-        {
-        	UTIL_TraceLine(pEntity->v.origin + Vector(0,0,48), pCEnemy->pev->origin, dont_ignore_monsters, pEntity, &tr);
-            if((tr.pHit == pCEnemy->edict()) && ((pCEnemy->pev->origin - pEntity->v.origin).Length() < ClosestRange) && (pEntity->v.team != pCEnemy->pev->team) && !(TeamAlly[pEntity->v.team-1] & (1<<pCEnemy->pev->team)))
-            {
-            	ClosestRange = (pCEnemy->pev->origin - pEntity->v.origin).Length();
-                pCClosest = pCEnemy;
-            }
-        }
-
-        if(pCClosest && (ClosestRange < TESLACOIL_RANGE))
-        {
-        	pCEnemy = pCClosest;
-        	// Still need to charge?
-            if(pEntity->v.fuser2 < TESLACOIL_CHARGETIME)
-            {
-            	if(pEntity->v.fuser2 <= 0.025)
-                {
-                	EMIT_SOUND(pEntity, CHAN_WEAPON, "ambience/particle_suck1.wav", 1, ATTN_NORM);
-                }
-				pEntity->v.renderfx = kRenderFxGlowShell;
-                pEntity->v.renderamt = 128;
-				pEntity->v.rendercolor = Vector((128*pEntity->v.fuser2)/TESLACOIL_CHARGETIME, (128*pEntity->v.fuser2)/TESLACOIL_CHARGETIME, (255*pEntity->v.fuser2)/TESLACOIL_CHARGETIME);
-            	pEntity->v.fuser2+=0.1;
-            }
-            else
-            {
-            	if(RANDOM_LONG(0,5) > 1)
-                {
-	            	EMIT_SOUND(pEntity, CHAN_WEAPON, "debris/beamstart11.wav", 1, ATTN_NORM);
-                }
-                else
-                {
-                	if(RANDOM_LONG(0,1) == 1)
-                    {
-		            	EMIT_SOUND(pEntity, CHAN_WEAPON, "debris/beamstart10.wav", 1, ATTN_NORM);
-                    }
-                    else
-                    {
-		            	EMIT_SOUND(pEntity, CHAN_WEAPON, "debris/beamstart9.wav", 1, ATTN_NORM);
-                    }
-                }
-            	pEntity->v.fuser2 = 0;
-            	pEntity->v.fuser1 = gpGlobals->time + TESLACOIL_INTERVAL;
-                pEntity->v.renderfx = kRenderFxNone;
-
-	         	MESSAGE_BEGIN(MSG_BROADCAST, SVC_TEMPENTITY);
-	            	WRITE_BYTE(TE_BEAMPOINTS);
-	                WRITE_COORD(pEntity->v.origin.x);
-	                WRITE_COORD(pEntity->v.origin.y);
-	                WRITE_COORD(pEntity->v.origin.z+48);
-	                WRITE_COORD(pCEnemy->pev->origin.x);
-	                WRITE_COORD(pCEnemy->pev->origin.y);
-	                WRITE_COORD(pCEnemy->pev->origin.z+32);
-	                WRITE_SHORT(precached_models[3]);
-	                WRITE_BYTE(1);
-	                WRITE_BYTE(10);
-	                WRITE_BYTE(5);
-	                WRITE_BYTE(20);
-	                WRITE_BYTE(64);
-	                WRITE_BYTE(128); WRITE_BYTE(128); WRITE_BYTE(255);
-	                WRITE_BYTE(255);
-	                WRITE_BYTE(100);
-	            MESSAGE_END();
-
-	         	MESSAGE_BEGIN(MSG_BROADCAST, SVC_TEMPENTITY);
-	            	WRITE_BYTE(TE_BEAMPOINTS);
-	                WRITE_COORD(pEntity->v.origin.x);
-	                WRITE_COORD(pEntity->v.origin.y);
-	                WRITE_COORD(pEntity->v.origin.z+48);
-	                WRITE_COORD(pCEnemy->pev->origin.x);
-	                WRITE_COORD(pCEnemy->pev->origin.y);
-	                WRITE_COORD(pCEnemy->pev->origin.z+32);
-	                WRITE_SHORT(precached_models[3]);
-	                WRITE_BYTE(1);
-	                WRITE_BYTE(10);
-	                WRITE_BYTE(5);
-	                WRITE_BYTE(30);
-	                WRITE_BYTE(64);
-	                WRITE_BYTE(96); WRITE_BYTE(96); WRITE_BYTE(255);
-	                WRITE_BYTE(255);
-	                WRITE_BYTE(100);
-	            MESSAGE_END();
-
-	         	MESSAGE_BEGIN(MSG_BROADCAST, SVC_TEMPENTITY);
-	            	WRITE_BYTE(TE_BEAMPOINTS);
-	                WRITE_COORD(pEntity->v.origin.x);
-	                WRITE_COORD(pEntity->v.origin.y);
-	                WRITE_COORD(pEntity->v.origin.z+48);
-	                WRITE_COORD(pCEnemy->pev->origin.x);
-	                WRITE_COORD(pCEnemy->pev->origin.y);
-	                WRITE_COORD(pCEnemy->pev->origin.z+32);
-	                WRITE_SHORT(precached_models[3]);
-	                WRITE_BYTE(1);
-	                WRITE_BYTE(10);
-	                WRITE_BYTE(5);
-	                WRITE_BYTE(40);
-	                WRITE_BYTE(96);
-	                WRITE_BYTE(64); WRITE_BYTE(64); WRITE_BYTE(255);
-	                WRITE_BYTE(255);
-	                WRITE_BYTE(100);
-	            MESSAGE_END();
-
-	         	MESSAGE_BEGIN(MSG_BROADCAST, SVC_TEMPENTITY);
-	            	WRITE_BYTE(TE_DLIGHT);
-	                WRITE_COORD(pEntity->v.origin.x);
-	                WRITE_COORD(pEntity->v.origin.y);
-	                WRITE_COORD(pEntity->v.origin.z+48);
-	                WRITE_BYTE(50);
-	                WRITE_BYTE(64); WRITE_BYTE(64); WRITE_BYTE(255);
-	                WRITE_BYTE(5);
-	                WRITE_BYTE(1);
-	            MESSAGE_END();
-
-                edict_t *pBomb;
-                pBomb = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-                DispatchSpawn(pBomb);
-                pBomb->v.origin = pCEnemy->pev->origin + Vector(0, 0, 32);
-                pBomb->v.dmg = 200;
-                pBomb->v.owner = pEntity->v.euser1;
-                pBomb->v.classname = MAKE_STRING("ntf_teslacoil_strike");
-                pBomb->v.effects |= EF_NODRAW;
-                pBomb->v.nextthink = gpGlobals->time;
-           }
-        }
-	    else
-	    {
-	    	// Discharge at 1/4 of charging speed
-	    	if(pEntity->v.fuser2 > 0)
-	        {
-				pEntity->v.renderfx = kRenderFxGlowShell;
-				pEntity->v.renderamt = 128;
-				pEntity->v.rendercolor = Vector((128*pEntity->v.fuser2)/TESLACOIL_CHARGETIME, (128*pEntity->v.fuser2)/TESLACOIL_CHARGETIME, (255*pEntity->v.fuser2)/TESLACOIL_CHARGETIME);
-	           	pEntity->v.fuser2-=0.025;
-	        }
-	        else
-	        {
-	        	pEntity->v.renderfx = kRenderFxNone;
-	        }
-	    }
-    }
-
-	NeoTFMultigunThink(pEntity);
-    pEntity->v.nextthink = gpGlobals->time + 0.1;
-	return 1;
 }
 
 // Updated to 1.9 from NeoTFCallAirStrike @ 001085b4 (raw disassembly).
@@ -2797,92 +2415,6 @@ void NeoTFGrenLaunchBuild(edict_t *pPlayer, edict_t *pMultigun)
 	pMultigun->v.renderamt = 255;
 }
 
-bool NeoTFGrenLaunchThink(edict_t *pEntity)
-{
-	CBaseEntity *pCClosest = NULL;
-    int ClosestRange = 8192;
-    CBaseEntity *pCEnemy = NULL;
-    TraceResult tr;
-
-	// Shoot at nearest player
-
-    if(gpGlobals->time > pEntity->v.fuser1)
-    {
-	    while(pCEnemy = UTIL_FindEntityByClassname(pCEnemy, "player"))
-        {
-        	UTIL_TraceLine(pEntity->v.origin + Vector(0,0,48), pCEnemy->pev->origin, dont_ignore_monsters, pEntity, &tr);
-            if((tr.pHit == pCEnemy->edict()) && ((pCEnemy->pev->origin - pEntity->v.origin).Length() < ClosestRange) && (pEntity->v.team != pCEnemy->pev->team) && !(TeamAlly[pEntity->v.team-1] & (1<<pCEnemy->pev->team)))
-            {
-            	ClosestRange = (pCEnemy->pev->origin - pEntity->v.origin).Length();
-                pCClosest = pCEnemy;
-            }
-        }
-
-        if(pCClosest && (ClosestRange < GRENLAUNCH_RANGE))
-        {
-        	float Theta = 30;
-        	edict_t *pGren;
-        	pCEnemy = pCClosest;
-
-            pGren = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-            DispatchSpawn(pGren);
-            pGren->v.classname = MAKE_STRING("ntf_gl_grenade");
-            pGren->v.origin = pEntity->v.origin + Vector(0,0,48);
-            pGren->v.owner = pEntity;
-            pGren->v.dmg = GRENLAUNCH_DAMAGE;
-
-            pGren->v.angles = UTIL_VecToAngles(((pCEnemy->pev->origin + (pCEnemy->pev->velocity * GRENLAUNCH_PREDICT))- (pEntity->v.origin+Vector(0,0,48))).Normalize()) + Vector(-Theta, 0, 0);
-            UTIL_MakeVectors(pGren->v.angles);
-            pGren->v.velocity = gpGlobals->v_forward * UTIL_TossSpeedFromAngle(pEntity->v.origin+Vector(0,0,48), pCEnemy->pev->origin + (pCEnemy->pev->velocity * GRENLAUNCH_PREDICT), (Theta*M_PI)/180);
-            if(RANDOM_LONG(0,1)==0)
-	            EMIT_SOUND(pEntity, CHAN_WEAPON, "weapons/glauncher.wav", 1, ATTN_NORM);
-            else
-	            EMIT_SOUND(pEntity, CHAN_WEAPON, "weapons/glauncher2.wav", 1, ATTN_NORM);
-            // ALERT(at_console, "> Gren firing: Speed %d, Angle %d.\n", (int)pGren->v.velocity.Length(), (int)pGren->v.angles.x);
-
-      		MESSAGE_BEGIN( MSG_BROADCAST, SVC_TEMPENTITY );
-				WRITE_BYTE( TE_BEAMFOLLOW );
-				WRITE_SHORT( ENTINDEX(pGren) );
-				WRITE_SHORT( precached_models[0] );
-				WRITE_BYTE( 10 ); // life
-				WRITE_BYTE( 5 ); // width
-				WRITE_BYTE( 255 ); // r
-				WRITE_BYTE( 255 ); // g
-				WRITE_BYTE( 255 ); // b
-				WRITE_BYTE( 64 ); // brightness
-			MESSAGE_END();
-
-            /*
-         	MESSAGE_BEGIN(MSG_BROADCAST, SVC_TEMPENTITY);
-            	WRITE_BYTE(TE_BEAMPOINTS);
-                WRITE_COORD(pEntity->v.origin.x);
-                WRITE_COORD(pEntity->v.origin.y);
-                WRITE_COORD(pEntity->v.origin.z);
-                WRITE_COORD(pCEnemy->pev->origin.x);
-                WRITE_COORD(pCEnemy->pev->origin.y);
-                WRITE_COORD(pCEnemy->pev->origin.z);
-                WRITE_SHORT(precached_models[0]);
-                WRITE_BYTE(1);
-                WRITE_BYTE(0);
-                WRITE_BYTE(10);
-                WRITE_BYTE(20);
-                WRITE_BYTE(0);
-                WRITE_BYTE(64); WRITE_BYTE(255); WRITE_BYTE(64);
-                WRITE_BYTE(255);
-                WRITE_BYTE(0);
-            MESSAGE_END();
-            */
-
-            pEntity->v.fuser1 = gpGlobals->time + GRENLAUNCH_INTERVAL;
-        }
-
-    }
-
-	NeoTFMultigunThink(pEntity);
-    pEntity->v.nextthink = gpGlobals->time + 0.1;
-	return 1;
-}
-
 void NeoTFRockLaunchBuild(edict_t *pPlayer, edict_t *pMultigun)
 {
 	pMultigun->v.classname = MAKE_STRING("ntf_rocklauncher");
@@ -2903,126 +2435,6 @@ void NeoTFRockLaunchBuild(edict_t *pPlayer, edict_t *pMultigun)
     	SET_MODEL(pMultigun, "avatar-x/avadd45.avfil");
 		UTIL_SetSize(VARS(pMultigun), Vector(-16, -16, 0), Vector(16, 16, 32));
     }
-}
-
-bool NeoTFRockLaunchThink(edict_t *pEntity)
-{
-	CBaseEntity *pCClosest = NULL;
-    int ClosestRange = 8192;
-    CBaseEntity *pCEnemy = NULL;
-    TraceResult tr;
-
-	// Shoot at nearest player
-
-    if(gpGlobals->time > pEntity->v.fuser1)
-    {
-	    while(pCEnemy = UTIL_FindEntityByClassname(pCEnemy, "player"))
-        {
-        	UTIL_TraceLine(pEntity->v.origin + Vector(0,0,48), pCEnemy->pev->origin, dont_ignore_monsters, pEntity, &tr);
-            if((tr.pHit == pCEnemy->edict()) && ((pCEnemy->pev->origin - pEntity->v.origin).Length() < ClosestRange) && (pEntity->v.team != pCEnemy->pev->team) && !(TeamAlly[pEntity->v.team-1] & (1<<pCEnemy->pev->team)))
-            {
-            	ClosestRange = (pCEnemy->pev->origin - pEntity->v.origin).Length();
-                pCClosest = pCEnemy;
-            }
-        }
-
-        if(pCClosest && (ClosestRange < ROCKLAUNCH_RANGE))
-        {
-        	edict_t *pRocket;
-        	pCEnemy = pCClosest;
-            Vector Offset;
-            if(Features & FEAT_CUSTOMMODELS)
-            	Offset = Vector(0,0,16);
-            else
-            	Offset = Vector(0,0,48);
-
-            EMIT_SOUND(pEntity, CHAN_WEAPON, "weapons/sgun1.wav", 1, ATTN_NORM);
-            pRocket = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-            DispatchSpawn(pRocket);
-            pRocket->v.classname = MAKE_STRING("ntf_rocket");
-            pRocket->v.origin = pEntity->v.origin + Offset;
-            UTIL_MakeVectors(pEntity->v.angles);
-            if(Features * FEAT_CUSTOMMODELS)
-	            pRocket->v.origin = pRocket->v.origin + ((pEntity->v.iuser1-1) * gpGlobals->v_right * 8);
-            pRocket->v.owner = pEntity;
-            pRocket->v.dmg = ROCKLAUNCH_DAMAGE;
-            pRocket->v.velocity = ((pCEnemy->pev->origin + (pCEnemy->pev->velocity * ROCKLAUNCH_PREDICT)) - (pEntity->v.origin + Offset)).Normalize() * ROCKLAUNCH_VELOCITY;
-            pRocket->v.angles = UTIL_VecToAngles(pRocket->v.velocity);
-            pRocket->v.effects |= EF_LIGHT;
-            pRocket->v.movetype = MOVETYPE_FLY;
-            pRocket->v.nextthink = gpGlobals->time + 10;
-
-            pEntity->v.controller[0] = ((pRocket->v.angles.y - pEntity->v.angles.y)*256)/360;
-
-       		MESSAGE_BEGIN( MSG_BROADCAST, SVC_TEMPENTITY );
-				WRITE_BYTE( TE_BEAMFOLLOW );
-				WRITE_SHORT( ENTINDEX(pRocket) );
-				WRITE_SHORT( precached_models[0] );
-				WRITE_BYTE( 10 ); // life
-				WRITE_BYTE( 2 ); // width
-				WRITE_BYTE( 255 ); // r
-				WRITE_BYTE( 255 ); // g
-				WRITE_BYTE( 255 ); // b
-				WRITE_BYTE( 128 ); // brightness
-			MESSAGE_END();
-
-            /*
-         	MESSAGE_BEGIN(MSG_BROADCAST, SVC_TEMPENTITY);
-            	WRITE_BYTE(TE_BEAMPOINTS);
-                WRITE_COORD(pEntity->v.origin.x);
-                WRITE_COORD(pEntity->v.origin.y);
-                WRITE_COORD(pEntity->v.origin.z);
-                WRITE_COORD(pCEnemy->pev->origin.x);
-                WRITE_COORD(pCEnemy->pev->origin.y);
-                WRITE_COORD(pCEnemy->pev->origin.z);
-                WRITE_SHORT(precached_models[0]);
-                WRITE_BYTE(1);
-                WRITE_BYTE(0);
-                WRITE_BYTE(10);
-                WRITE_BYTE(20);
-                WRITE_BYTE(0);
-                WRITE_BYTE(64); WRITE_BYTE(255); WRITE_BYTE(64);
-                WRITE_BYTE(255);
-                WRITE_BYTE(0);
-            MESSAGE_END();
-
-         	MESSAGE_BEGIN(MSG_BROADCAST, SVC_TEMPENTITY);
-            	WRITE_BYTE(TE_BEAMPOINTS);
-                WRITE_COORD(pEntity->v.origin.x);
-                WRITE_COORD(pEntity->v.origin.y);
-                WRITE_COORD(pEntity->v.origin.z);
-                WRITE_COORD(pEntity->v.origin.x + pRocket->v.velocity.x);
-                WRITE_COORD(pEntity->v.origin.y + pRocket->v.velocity.y);
-                WRITE_COORD(pEntity->v.origin.z + pRocket->v.velocity.z);
-                WRITE_SHORT(precached_models[0]);
-                WRITE_BYTE(1);
-                WRITE_BYTE(0);
-                WRITE_BYTE(10);
-                WRITE_BYTE(20);
-                WRITE_BYTE(0);
-                WRITE_BYTE(255); WRITE_BYTE(64); WRITE_BYTE(64);
-                WRITE_BYTE(255);
-                WRITE_BYTE(0);
-            MESSAGE_END();
-            */
-
-            pEntity->v.iuser1++;
-            if(pEntity->v.iuser1 < ROCKLAUNCH_BURST_COUNT)
-            {
-            	pEntity->v.fuser1 = gpGlobals->time + ROCKLAUNCH_BURST_INTERVAL;
-            }
-            else
-            {
-            	pEntity->v.fuser1 = gpGlobals->time + ROCKLAUNCH_INTERVAL;
-                pEntity->v.iuser1 = 0;
-            }
-       }
-    }
-
-
-	NeoTFMultigunThink(pEntity);
-    pEntity->v.nextthink = gpGlobals->time + 0.1;
-	return 1;
 }
 
 
@@ -3071,68 +2483,4 @@ bool NeoTFLRLaunchBuild(edict_t *pPlayer, edict_t *pMultigun)
     // TODO(1.9 port): 1.9 has no NeoTFLRLaunchBuild symbol at all -- the MG
     // build functions were restructured. Kept compiling until that port lands.
     return true;
-}
-
-bool NeoTFLRLaunchThink(edict_t *pEntity)
-{
-	CBaseEntity *pCClosest = NULL;
-    int ClosestRange = 8192;
-    CBaseEntity *pCEnemy = NULL;
-    TraceResult tr;
-
-	// Shoot at nearest player
-
-    if(gpGlobals->time > pEntity->v.fuser1)
-    {
-	    while(pCEnemy = UTIL_FindEntityByClassname(pCEnemy, "player"))
-        {
-        	UTIL_TraceLine(pEntity->v.origin + Vector(0,0,48), pCEnemy->pev->origin, dont_ignore_monsters, pEntity, &tr);
-            if((tr.pHit == pCEnemy->edict()) && ((pCEnemy->pev->origin - pEntity->v.origin).Length() < ClosestRange) && (pEntity->v.team != pCEnemy->pev->team) && !(TeamAlly[pEntity->v.team-1] & (1<<pCEnemy->pev->team)))
-            {
-            	ClosestRange = (pCEnemy->pev->origin - pEntity->v.origin).Length();
-                pCClosest = pCEnemy;
-            }
-        }
-
-        if(pCClosest && (ClosestRange < LRLAUNCH_RANGE))
-        {
-        	edict_t *pRocket;
-        	pCEnemy = pCClosest;
-
-			EMIT_SOUND(pEntity, CHAN_VOICE, "weapons/sgun1.wav", 1, ATTN_NORM);
-	       	pRocket = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-	        pRocket->v.origin = pEntity->v.origin;
-	        pRocket->v.owner = pEntity->v.owner;
-	        DispatchSpawn(pRocket);
-	        pRocket->v.angles = Vector(90, 0, 0);
-	        pRocket->v.velocity = pEntity->v.velocity + Vector(0, 0, 1024);
-	        pRocket->v.euser1 = pCEnemy->edict();
-	        pRocket->v.classname = MAKE_STRING("ntf_laserrocket");
-	        pRocket->v.movetype = MOVETYPE_BOUNCEMISSILE;
-	        pRocket->v.nextthink = gpGlobals->time;
-	        pRocket->v.fuser1 = gpGlobals->time+15;
-	        pRocket->v.dmg = LRLAUNCH_DAMAGE;
-	        pRocket->v.effects |= EF_LIGHT;
-
-	   		MESSAGE_BEGIN( MSG_BROADCAST, SVC_TEMPENTITY );
-
-	   		WRITE_BYTE( TE_BEAMFOLLOW );
-			WRITE_SHORT( ENTINDEX(pRocket) );
-			WRITE_SHORT( precached_models[0] );
-			WRITE_BYTE( 40 ); // life
-			WRITE_BYTE( 4 ); // width
-			WRITE_BYTE( 255 ); // r
-			WRITE_BYTE( 127 ); // g
-			WRITE_BYTE( 0 ); // b
-			WRITE_BYTE( 192 ); // brightness
-
-	        MESSAGE_END();
-
-            pEntity->v.fuser1 = gpGlobals->time + LRLAUNCH_INTERVAL;
-        }
-    }
-
-	NeoTFMultigunThink(pEntity);
-    pEntity->v.nextthink = gpGlobals->time + 0.1;
-	return 1;
 }

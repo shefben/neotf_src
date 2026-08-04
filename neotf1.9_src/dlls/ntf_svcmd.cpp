@@ -31,6 +31,22 @@
 // ---------------------------------------------------------------------------
 extern void  NTF_FillPlayerList(void);
 extern bool  NTF_IsInfected(edict_t *pEntity);
+
+// The monster-subsystem spawners ntfsv_create drives. Declared here rather
+// than including ntf_monsters.h, which pulls in the whole tank/tentacle
+// state block; signatures copied verbatim from ntf_monsters.h.
+extern edict_t *NTF_CreateCycler(edict_t *pOwner, const Vector &vecOrigin,
+                                 const Vector &vecAngles,
+                                 const Vector &vecVelocity, int iModel);     // 000dfc84
+extern edict_t *NTF_CreateBarnacle(edict_t *pOwner, const Vector &vecOrigin,
+                                   const Vector &vecAngles);                 // 000cc784
+extern edict_t *NTF_CreateTentacle(edict_t *pOwner, const Vector &vecOrigin,
+                                   const Vector &vecAngles, int iTapSound,
+                                   float flSweepArc, bool bInvulnerable);    // 000da784
+extern bool   NTF_CreateTankGroup(edict_t *pOwner, const Vector &vecOrigin,
+                                  int iTeam, bool bTakeDamage);              // 000e0140
+extern bool   NTF_CreateTankLaserGroup(edict_t *pOwner, const Vector &vecOrigin,
+                                       int iTeam, bool bTakeDamage);         // 000e0f78
 extern float NTF_AutoTeamDelay;     // unk_60248C: teamlist is refused until now
 
 // PlayerList is 5248 bytes == 32 records of 164. Record layout used by
@@ -566,28 +582,895 @@ void NTF_SVConCommand(void)
 	}
 }
 
+//=============================================================================
+//  ntfsv_create <entity> <x> <y> <z> [...]                       @ 0007b624
+//
+//  The second-level spawn dispatcher, 42,861 bytes in the binary. Every arm
+//  has the same shape:
+//
+//      per-entity population cap
+//      origin  <- Cmd_Argv(2..4), refused if it is in solid or sky
+//      per-entity placement test (a downward/upward trace, or a bare box
+//        check at the origin)
+//      per-entity arguments, each clamped through NTF_SetInputLimits
+//      NTF_Create* / NTF_ItemCreate / NTF_SpawnAmmoPack
+//      NTF_ServerLogCommand(NULL, "ntfsv_create <x> Origin (...)")
+//
+//  The binary spells the arms out as one deeply nested if/else chain, but
+//  every arm re-tests Cmd_Argv(1), so the flat sequence below is equivalent.
+//=============================================================================
+
+// The trace-ignore edict every UTIL_TraceLine in this function passes. IDA
+// resolves the global at 0x6D0A68 to the HL SDK's g_pBodyQueueHead out of
+// .symtab; NeoTF links the SDK's util.cpp, so the name is real. This trimmed
+// tree does not have it, so it is declared here rather than substituting NULL.
+extern edict_t *g_pBodyQueueHead;
+
 //-----------------------------------------------------------------------------
-// ntfsv_create <entity> <origin xyz> [...]                       @ 0007b6a0
-//
-// NOT PORTED. This is a ~3000-line second-level dispatcher that spawns 19
-// different NeoTF map entities:
-//
-//   ntf_cycler          ntf_barnacle        ntf_tentacle      ntf_tentacle_maw
-//   ntf_xen_tree        ntf_item_weapon     ntf_item_weaponbox
-//   ntf_item_quad       ntf_item_invul      ntf_item_invis    ntf_item_airtank
-//   ntf_item_antidote   ntf_speedball       ntf_ammopack2 (aka neotf_ammopack2)
-//   ntf_tanklaser       ntf_tank            ntf_teleport_pair ntf_restock
-//
-// The item_tfgoal spawn helpers this needs -- infotfgoal_t, NTF_Init_ITG,
-// NTF_Set_ITG_KeyVal, NTF_SetUseITG, NTF_SetTouchITG, NTF_CreateITG -- are now
-// ported in ntf_admin.cpp/.h, so that half is no longer a blocker. What is
-// still missing is the per-entity caps enforced by UTIL_GetEntityCt* and the
-// 19 NTF_Create* entity spawners. Port it alongside those; the per-entity
-// argument order is fully documented in docs/ntf_admin_commands.txt.
+// Shared tails. Every failure path in ntfsv_create prints to the console AND
+// to the log, in that order.
 //-----------------------------------------------------------------------------
+static void NTF_SVCreateFail(char *pszText)
+{
+	SERVER_PRINT(pszText);
+	UTIL_LogPrintf(pszText);
+}
+
+//-----------------------------------------------------------------------------
+// Reads the origin out of Cmd_Argv(2..4) and rejects it if it lands in solid
+// or sky geometry. LABEL_328/LABEL_329 in the decompiled form.
+//-----------------------------------------------------------------------------
+static bool NTF_SVCreateOrigin(Vector &vecOrigin)
+{
+	char	tString[256];
+	int		iContents;
+
+	vecOrigin.x = (float)strtol(Cmd_Argv(2), NULL, 10);
+	vecOrigin.y = (float)strtol(Cmd_Argv(3), NULL, 10);
+	vecOrigin.z = (float)strtol(Cmd_Argv(4), NULL, 10);
+
+	iContents = UTIL_PointContents(vecOrigin);
+	if(iContents != CONTENTS_SOLID && iContents != CONTENTS_SKY)
+		return true;
+
+	sprintf(tString, "[NEOTF] Co-ord Error in ntfsv_create() : Origin (%d %d %d) is in solid/sky geometry.\n",
+		(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+	NTF_SVCreateFail(tString);
+	return false;
+}
+
+//-----------------------------------------------------------------------------
+// The "trace to a world surface, then box-check a lifted spot" test that the
+// barnacle / tentacle / maw / xen tree / tank / tanklaser arms share.
+//
+// flTrace is signed: positive traces UP (the barnacle hangs from a ceiling),
+// negative traces DOWN. vecOut receives the surface hit, and vecNormal the
+// surface normal, because the barnacle arm offsets along it.
+//-----------------------------------------------------------------------------
+static bool NTF_SVCreateSurface(const Vector &vecOrigin, float flTrace,
+                                float flLift, const Vector &vecBox,
+                                Vector &vecOut, Vector &vecNormal)
+{
+	TraceResult	tr;
+	Vector		vecEnd;
+	Vector		vecSpot;
+
+	vecEnd = vecOrigin + Vector(0, 0, flTrace);
+	UTIL_TraceLine(vecOrigin, vecEnd, dont_ignore_monsters, g_pBodyQueueHead, &tr);
+
+	vecOut = tr.vecEndPos;
+	vecNormal = tr.vecPlaneNormal;
+	vecSpot = tr.vecEndPos + Vector(0, 0, flLift);
+
+	if(tr.flFraction >= 1.0)
+		return false;
+	if(!tr.pHit)
+		return false;
+	if(!FStrEq(STRING(tr.pHit->v.classname), "worldspawn"))
+		return false;
+	if(UTIL_PointContents(tr.vecEndPos) == CONTENTS_SKY)
+		return false;
+
+	return UTIL_CheckBox(vecSpot, vecBox) ? true : false;
+}
+
+//-----------------------------------------------------------------------------
+// The item family's placement test: optionally drop the spot to the floor
+// (never raising it above the requested z), then box-check flLift above it.
+//-----------------------------------------------------------------------------
+static bool NTF_SVCreateItemSpot(Vector &vecSpot, bool bOnFloor, float flDrop,
+                                 float flLift, const Vector &vecBox)
+{
+	Vector	vecTest;
+	float	flFloor;
+
+	if(bOnFloor)
+	{
+		flFloor = UTIL_FloorZ(vecSpot) + flDrop;
+		if(flFloor > vecSpot.z)
+			flFloor = vecSpot.z;
+		vecSpot.z = flFloor;
+	}
+
+	vecTest = vecSpot;
+	vecTest.z += flLift;
+	return UTIL_CheckBox(vecTest, vecBox) ? true : false;
+}
+
 void NTF_SVConCreate(void)
 {
-	SERVER_PRINT("[NEOTF] ntfsv_create is not implemented in this build.\n");
+	edict_t	*pEnt;
+	edict_t	*pMaw;
+	edict_t	*pTentacle[3];
+	Vector	vecOrigin;
+	Vector	vecExit;
+	Vector	vecAngles;
+	Vector	vecVelocity;
+	Vector	vecSurface;
+	Vector	vecNormal;
+	char	tString[256];
+	char	tName[64];
+	float	flYaw;
+	float	flRespawn;
+	int		i;
+	int		iTeam;
+	int		iValue;
+	int		iCount;
+	int		iMine;
+	bool	bOnFloor;
+
+	if(Cmd_Argc() <= 1)
+		return;
+
+	// -------------------------------------------------------------------
+	// ntf_cycler <x y z> <yaw> <model>							@ 0007b62c
+	// -------------------------------------------------------------------
+	if(FStrEq(Cmd_Argv(1), "ntf_cycler") && Cmd_Argc() == 7)
+	{
+		if(UTIL_GetEntityCount("cycler") > 11)
+		{
+			NTF_SVCreateFail("[NEOTF] ERROR in ntfsv_create(): Max Cycler limit reached.\n");
+			return;
+		}
+		if(!NTF_SVCreateOrigin(vecOrigin))
+			return;
+
+		flYaw = NTF_SetInputLimits((float)atof(Cmd_Argv(5)), 0, 360);
+		iValue = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(6), NULL, 10), 0, 15);
+		vecAngles = Vector(0, flYaw, 0);
+		UTIL_MakeVectors(vecAngles);
+
+		// Models 1..10 are thrown; everything else is dropped in place.
+		if(iValue && iValue <= 10)
+			vecVelocity = gpGlobals->v_forward * -1800;
+		else
+			vecVelocity = g_vecZero;
+
+		pEnt = NTF_CreateCycler(NULL, vecOrigin, vecAngles, vecVelocity, iValue);
+		if(!pEnt)
+			return;
+
+		sprintf(tString, "ntfsv_create <ntf_cycler> Origin (%d %d %d).",
+			(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+		NTF_ServerLogCommand(NULL, tString);
+
+		if(iValue && iValue <= 10)
+		{
+			pEnt->v.origin.z = pEnt->v.origin.z + 1;
+			if(!DROP_TO_FLOOR(pEnt))
+			{
+				tString[0] = 0;
+				sprintf(tString, "[NEOTF] Spawn Error: Removing Cycler stuck in world.\n");
+				NTF_SVCreateFail(tString);
+				pEnt->v.flags |= FL_KILLME;
+			}
+		}
+		return;
+	}
+
+	// -------------------------------------------------------------------
+	// ntf_barnacle <x y z>										@ 0007bd10
+	//
+	// Traces UP 8192 and hangs the barnacle two units off whatever ceiling
+	// it hits, refusing spots within 36 units of an existing one.
+	// -------------------------------------------------------------------
+	if(FStrEq(Cmd_Argv(1), "ntf_barnacle") && (Features2 & FEAT2_BARNACLE))
+	{
+		CBaseEntity	*pCEnt;
+		bool		bTooClose;
+
+		if(UTIL_GetEntityCount("ntf_monster_barnacle") > 31)
+		{
+			NTF_SVCreateFail("[NEOTF] ERROR in ntfsv_create(): Max Barnacle limit reached.\n");
+			return;
+		}
+		if(!NTF_SVCreateOrigin(vecOrigin))
+			return;
+
+		vecAngles = Vector(0, (float)RANDOM_LONG(0, 360), 0);
+		UTIL_MakeVectors(vecAngles);
+
+		// Done inline rather than through NTF_SVCreateSurface, because the
+		// box is checked 24 units along the SURFACE NORMAL, not straight up.
+		{
+			TraceResult	tr;
+			bool		bOK;
+
+			UTIL_TraceLine(vecOrigin, vecOrigin + Vector(0, 0, 8192),
+				dont_ignore_monsters, g_pBodyQueueHead, &tr);
+			vecSurface = tr.vecEndPos;
+			vecNormal = tr.vecPlaneNormal;
+
+			bTooClose = false;
+			pCEnt = NULL;
+			while((pCEnt = UTIL_FindEntityByClassname(pCEnt, "ntf_monster_barnacle")) != NULL)
+			{
+				if((pCEnt->pev->origin - vecSurface).Length() < 36)
+					bTooClose = true;
+			}
+
+			bOK = false;
+			if(tr.flFraction < 1.0 && tr.pHit
+				&& FStrEq(STRING(tr.pHit->v.classname), "worldspawn")
+				&& UTIL_PointContents(tr.vecEndPos) != CONTENTS_SKY)
+			{
+				if(UTIL_CheckBox(vecSurface + vecNormal * 24, Vector(48, 48, 48)))
+					bOK = !bTooClose;
+			}
+			bTooClose = !bOK;
+		}
+
+		if(bTooClose)
+		{
+			sprintf(tString, "[NEOTF] Spawn Co-ord Error: Can't place Barnacle from Origin (%d %d %d).\n",
+				(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+			NTF_SVCreateFail(tString);
+			return;
+		}
+
+		vecSurface = vecSurface + vecNormal * 2;
+		if(!NTF_CreateBarnacle(NULL, vecSurface, vecAngles))
+			return;
+
+		sprintf(tString, "[NEOTF] ntfsv_create <barnacle> Origin (%d %d %d).",
+			(int)vecSurface.x, (int)vecSurface.y, (int)vecSurface.z);
+		NTF_ServerLogCommand(NULL, tString);
+		return;
+	}
+
+	// -------------------------------------------------------------------
+	// ntf_tentacle <x y z> <yaw> <sound> <arc> [invuln]			@ 0007c470
+	// -------------------------------------------------------------------
+	if(FStrEq(Cmd_Argv(1), "ntf_tentacle") && (Features2 & FEAT2_TENTACLE)
+		&& Cmd_Argc() > 7 && Cmd_Argc() <= 9)
+	{
+		if(UTIL_GetEntityCount("ntf_monster_tentacle") > 5)
+		{
+			// The console line says "Tentacle", the log line says
+			// "Tentnacle". Both spellings are the binary's.
+			SERVER_PRINT("[NEOTF] ERROR in ntfsv_create(): Max Tentacle limit reached.\n");
+			UTIL_LogPrintf("[NEOTF] ERROR in ntfsv_create(): Max Tentnacle limit reached.\n");
+			return;
+		}
+		if(!NTF_SVCreateOrigin(vecOrigin))
+			return;
+
+		flYaw = NTF_SetInputLimits((float)atof(Cmd_Argv(5)), 0, 360);
+		vecAngles = Vector(0, flYaw, 0);
+		UTIL_MakeVectors(vecAngles);
+
+		if(NTF_SVCreateSurface(vecOrigin, -4096, 400, Vector(32, 32, 400), vecSurface, vecNormal))
+		{
+			iValue = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(6), NULL, 10), -1, 2);
+
+			// VERIFIED: the clamped sweep arc is what reaches the tentacle.
+			// 0007CBA9 calls NTF_SetInputLimits, 0007CBAE is `fstp [ebp+var_174]`,
+			// and 0007CC70 pushes that same slot as the float argument to
+			// NTF_CreateTentacle at 0007CC84.
+			flRespawn = NTF_SetInputLimits((float)atof(Cmd_Argv(7)), 30, 360);
+			bOnFloor = strtol(Cmd_Argv(8), NULL, 10) != 0;
+
+			if(!NTF_CreateTentacle(NULL, vecSurface, vecAngles, iValue, flRespawn, bOnFloor))
+				return;
+
+			sprintf(tString, "ntfsv_create <ntf_tentacle> Origin (%d %d %d).",
+				(int)vecSurface.x, (int)vecSurface.y, (int)vecSurface.z);
+			NTF_ServerLogCommand(NULL, tString);
+			return;
+		}
+
+		sprintf(tString, "[NEOTF] Spawn Co-ord Error: Can't place Tentacle from Origin (%d %d %d).\n",
+			(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+		NTF_SVCreateFail(tString);
+		return;
+	}
+
+	// -------------------------------------------------------------------
+	// ntf_tentacle_maw <x y z> <yaw> <sound> [invuln]			@ 0007cde0
+	//
+	// A hub entity plus three tentacles at 120 degree intervals, 64 units
+	// out. If fewer than three come up the whole maw is torn down again.
+	// -------------------------------------------------------------------
+	if(FStrEq(Cmd_Argv(1), "ntf_tentacle_maw") && (Features2 & FEAT2_TENTACLE)
+		&& Cmd_Argc() > 6 && Cmd_Argc() <= 8)
+	{
+		int	iMade;
+
+		if(UTIL_GetEntityCount("ntf_monster_tentacle") > 3)
+		{
+			NTF_SVCreateFail("[NEOTF] ERROR in ntfsv_create(): Not enough Tentacles for Maw.\n");
+			return;
+		}
+		if(!NTF_SVCreateOrigin(vecOrigin))
+			return;
+
+		flYaw = NTF_SetInputLimits((float)atof(Cmd_Argv(5)), 0, 360);
+		vecAngles = Vector(0, flYaw, 0);
+
+		if(!NTF_SVCreateSurface(vecOrigin, -4096, 400, Vector(128, 128, 400), vecSurface, vecNormal))
+		{
+			sprintf(tString, "[NEOTF] Spawn Co-ord Error: Can't place Tentacle Maw from Origin (%d %d %d).\n",
+				(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+			NTF_SVCreateFail(tString);
+			return;
+		}
+
+		// The hub is an invisible, non-solid tf_nailgun_nail used purely as
+		// a rotation anchor for the three tentacles.
+		pMaw = CREATE_NAMED_ENTITY(MAKE_STRING("tf_nailgun_nail"));
+		m_DispatchSpawn(pMaw);
+		pMaw->v.movetype = MOVETYPE_NONE;
+		pMaw->v.origin = vecSurface;
+		pMaw->v.angles = Vector(0, vecAngles.y, 0);
+		pMaw->v.velocity = g_vecZero;
+		pMaw->v.avelocity = g_vecZero;
+		pMaw->v.weaponanim = 0;
+		pMaw->v.solid = SOLID_NOT;
+		pMaw->v.effects |= EF_NODRAW;
+		pMaw->v.renderamt = 0;
+		pMaw->v.rendermode = kRenderTransColor;
+		pMaw->v.renderfx = kRenderFxNone;
+		NEOFLAG(pMaw, 1);
+
+		iValue = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(6), NULL, 10), -1, 2);
+		bOnFloor = strtol(Cmd_Argv(7), NULL, 10) > 0;
+
+		iMade = 0;
+		for(i = 0; i <= 2; i++)
+		{
+			pTentacle[i] = NULL;
+			if(i)
+				pMaw->v.angles.y = pMaw->v.angles.y + 120;
+
+			UTIL_MakeVectors(pMaw->v.angles);
+			vecOrigin = vecSurface + gpGlobals->v_forward * 64;
+			vecAngles.y = pMaw->v.angles.y;
+
+			pTentacle[i] = NTF_CreateTentacle(NULL, vecOrigin, vecAngles, iValue, 135, bOnFloor);
+			if(pTentacle[i])
+				iMade++;
+		}
+
+		if(iMade > 2)
+		{
+			sprintf(tString, "[NEOTF] ntfsv_create <ntf_tentacle_maw> Origin (%d %d %d).",
+				(int)vecSurface.x, (int)vecSurface.y, (int)vecSurface.z);
+			NTF_ServerLogCommand(NULL, tString);
+		}
+		else
+		{
+			for(i = 0; i <= 2; i++)
+			{
+				if(pTentacle[i])
+					pTentacle[i]->v.health = -1;
+			}
+			NTF_ServerLogCommand(NULL, "[NEOTF] ERROR spawning Tentacle Maw.\n");
+		}
+
+		// The hub is always thrown away -- it only existed for the angles.
+		pMaw->v.flags |= FL_KILLME;
+		return;
+	}
+
+	// -------------------------------------------------------------------
+	// ntf_xen_tree <x y z> <yaw>								@ 0007d950
+	// -------------------------------------------------------------------
+	if(FStrEq(Cmd_Argv(1), "ntf_xen_tree") && (Features2 & FEAT2_XENTREE) && Cmd_Argc() == 6)
+	{
+		if(UTIL_GetEntityCount("xen_tree") > 23)
+		{
+			NTF_SVCreateFail("[NEOTF] ERROR in ntfsv_create(): Max Xen Tree limit reached.\n");
+			return;
+		}
+		if(!NTF_SVCreateOrigin(vecOrigin))
+			return;
+
+		flYaw = NTF_SetInputLimits((float)atof(Cmd_Argv(5)), 0, 360);
+		vecAngles = Vector(0, flYaw, 0);
+		UTIL_MakeVectors(vecAngles);
+
+		if(!NTF_SVCreateSurface(vecOrigin, -4096, 94, Vector(32, 32, 188), vecSurface, vecNormal))
+		{
+			sprintf(tString, "[NEOTF] Spawn Co-ord Error: Can't place Xen Tree from Origin (%d %d %d).\n",
+				(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+			NTF_SVCreateFail(tString);
+			return;
+		}
+
+		// The xen tree has no NTF_Create* helper -- it is spawned inline.
+		pEnt = CREATE_NAMED_ENTITY(MAKE_STRING("xen_tree"));
+		pEnt->v.spawnflags |= 0x40000000;
+		pEnt->v.angles = vecAngles;
+		pEnt->v.origin = vecSurface;
+		m_DispatchSpawn(pEnt);
+		NEOFLAG(pEnt, 3);
+		if(!pEnt)
+			return;
+
+		sprintf(tString, "[NEOTF] ntfsv_create <ntf_xen_tree> Origin (%d %d %d).",
+			(int)vecSurface.x, (int)vecSurface.y, (int)vecSurface.z);
+		NTF_ServerLogCommand(NULL, tString);
+		return;
+	}
+
+	// -------------------------------------------------------------------
+	// ntf_item_weapon <x y z> <team> <weapon> <respawn> <onfloor>
+	//															@ 0007e0a0
+	// -------------------------------------------------------------------
+	if(FStrEq(Cmd_Argv(1), "ntf_item_weapon") && (Features2 & FEAT2_MAPWEAPON) && Cmd_Argc() == 9)
+	{
+		if(UTIL_GetEntityCount("ntf_item_weapon") > 11)
+		{
+			NTF_SVCreateFail("[NEOTF] ERROR in ntfsv_create(): Max Map Powerup limit reached.\n");
+			return;
+		}
+		if(!NTF_SVCreateOrigin(vecOrigin))
+			return;
+
+		bOnFloor = strtol(Cmd_Argv(8), NULL, 10) != 0;
+		vecAngles = Vector(0, (float)RANDOM_LONG(0, 359), 0);
+
+		// NOTE: unlike every other item this one does NOT clamp the dropped
+		// z back to the requested z, so a floor above the requested spot
+		// raises the weapon. Reproduced.
+		vecSurface = vecOrigin;
+		if(bOnFloor)
+			vecSurface.z = UTIL_FloorZ(vecOrigin) + 2;
+
+		if(!UTIL_CheckBox(vecSurface + Vector(0, 0, 32), Vector(32, 32, 64)))
+		{
+			sprintf(tString, "[NEOTF] Spawn Co-ord Error: Can't place \"ntf_item_weapon\" from Origin (%d %d %d).\n",
+				(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+			NTF_SVCreateFail(tString);
+			return;
+		}
+
+		iTeam = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(5), NULL, 10), 0, 4);
+		iValue = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(6), NULL, 10), 1, 18);
+		flRespawn = NTF_SetInputLimits((float)atof(Cmd_Argv(7)), 10, 300);
+
+		if(!NTF_MapWeapon(NULL, vecSurface, vecAngles, iTeam, iValue, flRespawn))
+			return;
+
+		sprintf(tString, "[NEOTF] ntfsv_create <ntf_item_weapon> Origin (%d %d %d).",
+			(int)vecSurface.x, (int)vecSurface.y, (int)vecSurface.z);
+		NTF_ServerLogCommand(NULL, tString);
+		return;
+	}
+
+	// -------------------------------------------------------------------
+	// ntf_item_weaponbox <x y z> <team> <bits> <respawn> <onfloor>
+	//															@ 0007e920
+	// -------------------------------------------------------------------
+	if(FStrEq(Cmd_Argv(1), "ntf_item_weaponbox") && (Features2 & FEAT2_MAPWEAPON) && Cmd_Argc() == 9)
+	{
+		CBaseEntity *pCEnt = NULL;
+
+		iCount = 0;
+		while((pCEnt = UTIL_FindEntityByString(pCEnt, "netname", "ntf_item_weaponbox")) != NULL)
+		{
+			if(FNullEnt(pCEnt->pev))
+				break;
+			iCount++;
+		}
+		if(iCount > 11)
+		{
+			NTF_SVCreateFail("[NEOTF] ERROR in ntfsv_create(): Max WeaponBox limit reached.\n");
+			return;
+		}
+		if(!NTF_SVCreateOrigin(vecOrigin))
+			return;
+
+		bOnFloor = strtol(Cmd_Argv(8), NULL, 10) != 0;
+		vecAngles = Vector(0, (float)RANDOM_LONG(0, 359), 0);
+		vecSurface = vecOrigin;
+
+		if(!NTF_SVCreateItemSpot(vecSurface, bOnFloor, 20, 32, Vector(32, 32, 64)))
+		{
+			sprintf(tString, "[NEOTF] Spawn Co-ord Error: Can't place \"ntf_item_weaponbox\" from Origin (%d %d %d).\n",
+				(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+			NTF_SVCreateFail(tString);
+			return;
+		}
+
+		iTeam = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(5), NULL, 10), 0, 4);
+		iValue = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(6), NULL, 10), 0, 262143);
+		flRespawn = NTF_SetInputLimits((float)atof(Cmd_Argv(7)), 10, 300);
+
+		if(!NTF_WeaponBox(NULL, vecSurface, vecAngles, iTeam, iValue, flRespawn))
+			return;
+
+		sprintf(tString, "[NEOTF] ntfsv_create <ntf_item_weaponbox> Origin (%d %d %d).",
+			(int)vecSurface.x, (int)vecSurface.y, (int)vecSurface.z);
+		NTF_ServerLogCommand(NULL, tString);
+		return;
+	}
+
+	// -------------------------------------------------------------------
+	// The five NTF_ItemCreate pickups. All identical bar the netname used
+	// for the population count, the NTF_ITEM selector, and the two clamps
+	// on <duration> and <respawn>.
+	//
+	//   ntf_item_quad     <x y z> <team> <5..30>  <30..300> <onfloor>  @ 0007f210
+	//   ntf_item_invul    ...                                          @ 0007fb40
+	//   ntf_item_invis    ...                                          @ 00080470
+	//   ntf_item_airtank  ...                                          @ 00080da0
+	//   ntf_item_antidote <x y z> <team> <0..100> <5..300>  <onfloor>  @ 000816d0
+	// -------------------------------------------------------------------
+	{
+		static const struct
+		{
+			char		*pszWord;
+			NTF_ITEM	 eItem;
+			float		 flMinDur;
+			float		 flMaxDur;
+			float		 flMinResp;
+		} s_Items[] =
+		{
+			{ "ntf_item_quad",     NTF_ITEM_QUAD,     5,   30, 30 },
+			{ "ntf_item_invul",    NTF_ITEM_INVUL,    5,   30, 30 },
+			{ "ntf_item_invis",    NTF_ITEM_INVIS,    5,   30, 30 },
+			{ "ntf_item_airtank",  NTF_ITEM_AIRTANK,  5,   30, 30 },
+			{ "ntf_item_antidote", NTF_ITEM_ANTIDOTE, 0,  100,  5 },
+			{ NULL, NTF_ITEM_QUAD, 0, 0, 0 }
+		};
+
+		for(i = 0; s_Items[i].pszWord; i++)
+		{
+			CBaseEntity	*pCEnt;
+			float		flDuration;
+
+			if(!FStrEq(Cmd_Argv(1), s_Items[i].pszWord))
+				continue;
+			if(!(Features2 & FEAT2_MAPPOWERUP) || Cmd_Argc() != 9)
+				return;
+
+			iCount = 0;
+			pCEnt = NULL;
+			while((pCEnt = UTIL_FindEntityByString(pCEnt, "netname", s_Items[i].pszWord)) != NULL)
+			{
+				if(FNullEnt(pCEnt->pev))
+					break;
+				iCount++;
+			}
+			if(iCount > 31)
+			{
+				NTF_SVCreateFail("[NEOTF] ERROR in ntfsv_create(): Max Map Powerup limit reached.\n");
+				return;
+			}
+			if(!NTF_SVCreateOrigin(vecOrigin))
+				return;
+
+			bOnFloor = strtol(Cmd_Argv(8), NULL, 10) != 0;
+			vecAngles = Vector(0, (float)RANDOM_LONG(0, 359), 0);
+			vecSurface = vecOrigin;
+
+			if(!NTF_SVCreateItemSpot(vecSurface, bOnFloor, 20, 32, Vector(32, 32, 64)))
+			{
+				sprintf(tString, "[NEOTF] Spawn Co-ord Error: Can't place \"%s\" from Origin (%d %d %d).\n",
+					s_Items[i].pszWord, (int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+				NTF_SVCreateFail(tString);
+				return;
+			}
+
+			iTeam = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(5), NULL, 10), 0, 4);
+			flDuration = (float)(int)NTF_SetInputLimits((float)strtol(Cmd_Argv(6), NULL, 10),
+				s_Items[i].flMinDur, s_Items[i].flMaxDur);
+			flRespawn = (float)(int)NTF_SetInputLimits((float)atof(Cmd_Argv(7)),
+				s_Items[i].flMinResp, 300);
+
+			if(!NTF_ItemCreate(NULL, s_Items[i].eItem, vecSurface, vecAngles, iTeam,
+				flDuration, flRespawn, bOnFloor))
+				return;
+
+			sprintf(tString, "[NEOTF] ntfsv_create <%s> Origin (%d %d %d).",
+				s_Items[i].pszWord, (int)vecSurface.x, (int)vecSurface.y, (int)vecSurface.z);
+			NTF_ServerLogCommand(NULL, tString);
+			return;
+		}
+	}
+
+	// -------------------------------------------------------------------
+	// ntf_speedball <x y z> <yaw> <team> <respawn> <onfloor>	@ 00082220
+	// -------------------------------------------------------------------
+	if(FStrEq(Cmd_Argv(1), "ntf_speedball") && (Features2 & FEAT2_MAPPOWERUP) && Cmd_Argc() == 9)
+	{
+		CBaseEntity *pCEnt = NULL;
+
+		iCount = 0;
+		while((pCEnt = UTIL_FindEntityByString(pCEnt, "netname", "ntf_speedball")) != NULL)
+		{
+			if(FNullEnt(pCEnt->pev))
+				break;
+			iCount++;
+		}
+		if(iCount > 31)
+		{
+			NTF_SVCreateFail("[NEOTF] ERROR in ntfsv_create(): Max Map Speedball limit reached.\n");
+			return;
+		}
+		if(!NTF_SVCreateOrigin(vecOrigin))
+			return;
+
+		flYaw = NTF_SetInputLimits((float)atof(Cmd_Argv(5)), 0, 360);
+		vecAngles = Vector(0, flYaw, 0);
+		bOnFloor = strtol(Cmd_Argv(8), NULL, 10) != 0;
+		vecSurface = vecOrigin;
+
+		if(!NTF_SVCreateItemSpot(vecSurface, bOnFloor, 36, 36, Vector(32, 32, 72)))
+		{
+			sprintf(tString, "[NEOTF] Spawn Co-ord Error: Can't place \"ntf_speedball\" from Origin (%d %d %d).\n",
+				(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+			NTF_SVCreateFail(tString);
+			return;
+		}
+
+		iTeam = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(6), NULL, 10), 0, 4);
+		flRespawn = NTF_SetInputLimits((float)atof(Cmd_Argv(7)), 10, 300);
+
+		if(!NTF_CreateSpeedBall(NULL, vecSurface, vecAngles, iTeam, flRespawn))
+			return;
+
+		sprintf(tString, "[NEOTF] ntfsv_create <ntf_speedball> Origin (%d %d %d).",
+			(int)vecSurface.x, (int)vecSurface.y, (int)vecSurface.z);
+		NTF_ServerLogCommand(NULL, tString);
+		return;
+	}
+
+	// -------------------------------------------------------------------
+	// ntf_ammopack2 / neotf_ammopack2 <x y z> <yaw> <health> <armor>
+	//     <gren1> <gren2> <detpack> <shells> <cells> <nails> <rockets>
+	//     <team> <delay> <onfloor>								@ 00083240
+	// -------------------------------------------------------------------
+	if(FStrEq(Cmd_Argv(1), "ntf_ammopack2") || FStrEq(Cmd_Argv(1), "neotf_ammopack2"))
+	{
+		CBaseEntity *pCEnt;
+
+		if(!(Features2 & FEAT2_MAPWEAPON) || Cmd_Argc() != 18)
+			return;
+
+		iCount = 0;
+		iMine = 0;
+		pCEnt = NULL;
+		while((pCEnt = UTIL_FindEntityByString(pCEnt, "netname", "ntf_ammopack")) != NULL)
+		{
+			if(FNullEnt(pCEnt->pev))
+				break;
+			iCount++;
+		}
+		if(iCount > 31)
+		{
+			NTF_SVCreateFail("[NEOTF] ERROR in ntfsv_create(): Max Ammo Pack limit reached.\n");
+			return;
+		}
+		if(!NTF_SVCreateOrigin(vecOrigin))
+			return;
+
+		flYaw = NTF_SetInputLimits((float)atof(Cmd_Argv(5)), 0, 360);
+		vecAngles = Vector(0, flYaw, 0);
+		bOnFloor = strtol(Cmd_Argv(17), NULL, 10) != 0;
+		vecSurface = vecOrigin;
+
+		if(!NTF_SVCreateItemSpot(vecSurface, bOnFloor, 20, 32, Vector(32, 32, 64)))
+		{
+			sprintf(tString, "[NEOTF] Spawn Co-ord Error: Can't place \"ntf_ammopack\" from Origin (%d %d %d).\n",
+				(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+			NTF_SVCreateFail(tString);
+			return;
+		}
+
+		if(!NTF_SpawnAmmoPack(NULL, vecSurface, vecAngles,
+			(int)NTF_SetInputLimits((float)strtol(Cmd_Argv(6),  NULL, 10), -100, 100),
+			(int)NTF_SetInputLimits((float)strtol(Cmd_Argv(7),  NULL, 10), -300, 300),
+			(int)NTF_SetInputLimits((float)strtol(Cmd_Argv(8),  NULL, 10), -4, 4),
+			(int)NTF_SetInputLimits((float)strtol(Cmd_Argv(9),  NULL, 10), -4, 4),
+			(int)NTF_SetInputLimits((float)strtol(Cmd_Argv(10), NULL, 10), 0, 1) != 0,
+			(int)NTF_SetInputLimits((float)strtol(Cmd_Argv(11), NULL, 10), -200, 200),
+			(int)NTF_SetInputLimits((float)strtol(Cmd_Argv(12), NULL, 10), -200, 200),
+			(int)NTF_SetInputLimits((float)strtol(Cmd_Argv(13), NULL, 10), -200, 200),
+			(int)NTF_SetInputLimits((float)strtol(Cmd_Argv(14), NULL, 10), -50, 50),
+			(int)NTF_SetInputLimits((float)strtol(Cmd_Argv(15), NULL, 10), 0, 4),
+			(int)NTF_SetInputLimits((float)strtol(Cmd_Argv(16), NULL, 10), 10, 3600)))
+			return;
+
+		sprintf(tString, "[NEOTF] ntfsv_create <ntf_ammopack> Origin (%d %d %d).",
+			(int)vecSurface.x, (int)vecSurface.y, (int)vecSurface.z);
+		NTF_ServerLogCommand(NULL, tString);
+		return;
+	}
+
+	// -------------------------------------------------------------------
+	// ntf_tanklaser <x y z> <team> <takedamage>				@ 00083f60
+	// ntf_tank      <x y z> <team> <takedamage>				@ 00084720
+	// -------------------------------------------------------------------
+	if(FStrEq(Cmd_Argv(1), "ntf_tanklaser") && (Features2 & FEAT2_MAPWEAPON) && Cmd_Argc() == 7)
+	{
+		if(UTIL_GetEntityCount("func_tanklaser") > 7)
+			return;
+		if(!NTF_SVCreateOrigin(vecOrigin))
+			return;
+
+		if(!NTF_SVCreateSurface(vecOrigin, -4096, 16, Vector(32, 32, 16), vecSurface, vecNormal))
+		{
+			sprintf(tString, "[NEOTF] Spawn Co-ord Error: Can't place TankLaser from Origin (%d %d %d).\n",
+				(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+			NTF_SVCreateFail(tString);
+			return;
+		}
+
+		iTeam  = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(5), NULL, 10), 0, 4);
+		iValue = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(6), NULL, 10), 0, 4);
+
+		if(!NTF_CreateTankLaserGroup(NULL, vecSurface, iTeam, iValue != 0))
+		{
+			// No log line on this one -- console only. The binary's own
+			// message has no "[NEOTF] " prefix either.
+			SERVER_PRINT("ERROR spawning TankLaser.\n");
+			return;
+		}
+
+		sprintf(tString, "[NEOTF] ntfsv_create <ntf_tanklaser> Origin (%d %d %d).",
+			(int)vecSurface.x, (int)vecSurface.y, (int)vecSurface.z);
+		NTF_ServerLogCommand(NULL, tString);
+		return;
+	}
+
+	if(FStrEq(Cmd_Argv(1), "ntf_tank") && (Features2 & FEAT2_MAPWEAPON) && Cmd_Argc() == 7)
+	{
+		if(UTIL_GetEntityCount("func_tank") > 7)
+		{
+			NTF_SVCreateFail("[NEOTF] ERROR in ntfsv_create(): Max Tank limit reached.\n");
+			return;
+		}
+		if(!NTF_SVCreateOrigin(vecOrigin))
+			return;
+
+		if(!NTF_SVCreateSurface(vecOrigin, -4096, 16, Vector(32, 32, 16), vecSurface, vecNormal))
+		{
+			sprintf(tString, "[NEOTF] Spawn Co-ord Error: Can't place Tank from Origin (%d %d %d).\n",
+				(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+			NTF_SVCreateFail(tString);
+			return;
+		}
+
+		iTeam  = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(5), NULL, 10), 0, 4);
+		iValue = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(6), NULL, 10), 0, 4);
+
+		if(!NTF_CreateTankGroup(NULL, vecSurface, iTeam, iValue != 0))
+		{
+			SERVER_PRINT("[NEOTF] ERROR spawning Tank.\n");
+			return;
+		}
+
+		sprintf(tString, "[NEOTF] ntfsv_create <ntf_tank> Origin (%d %d %d).",
+			(int)vecSurface.x, (int)vecSurface.y, (int)vecSurface.z);
+		NTF_ServerLogCommand(NULL, tString);
+		return;
+	}
+
+	// -------------------------------------------------------------------
+	// ntf_teleport_pair <ex ey ez> <xx xy xz> <yaw> <team>		@ 00085100
+	// -------------------------------------------------------------------
+	if(FStrEq(Cmd_Argv(1), "ntf_teleport_pair") && Cmd_Argc() == 10)
+	{
+		int iContents;
+
+		if(UTIL_GetEntityCount("info_teleport_destination") > 11)
+		{
+			NTF_SVCreateFail("[NEOTF] ERROR in ntfsv_create(): Max Teleport pair limit reached.\n");
+			return;
+		}
+
+		vecOrigin.x = (float)strtol(Cmd_Argv(2), NULL, 10);
+		vecOrigin.y = (float)strtol(Cmd_Argv(3), NULL, 10);
+		vecOrigin.z = (float)strtol(Cmd_Argv(4), NULL, 10);
+		vecExit.x   = (float)strtol(Cmd_Argv(5), NULL, 10);
+		vecExit.y   = (float)strtol(Cmd_Argv(6), NULL, 10);
+		vecExit.z   = (float)strtol(Cmd_Argv(7), NULL, 10);
+
+		iContents = UTIL_PointContents(vecOrigin);
+		if(iContents == CONTENTS_SOLID || iContents == CONTENTS_SKY)
+		{
+			sprintf(tString, "[NEOTF] Co-ord Error in ntfsv_create() : Tele Entrance (%d %d %d) is in solid/sky geometry.\n",
+				(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+			NTF_SVCreateFail(tString);
+			return;
+		}
+
+		iContents = UTIL_PointContents(vecExit);
+		if(iContents == CONTENTS_SOLID || iContents == CONTENTS_SKY)
+		{
+			sprintf(tString, "[NEOTF] Co-ord Error in ntfsv_create() : Tele Exit (%d %d %d) is in solid/sky geometry.\n",
+				(int)vecExit.x, (int)vecExit.y, (int)vecExit.z);
+			NTF_SVCreateFail(tString);
+			return;
+		}
+
+		if((vecOrigin - vecExit).Length() < 128)
+		{
+			// The format string wants six numbers and the binary only ever
+			// passes three; the exit co-ords printed are whatever was left
+			// in the argument registers. Reproduced by passing the exit.
+			sprintf(tString, "[NEOTF] Co-ord Error in ntfsv_create(): Entrance (%d %d %d), Exit (%d %d %d) are too close.\n",
+				(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z,
+				(int)vecExit.x, (int)vecExit.y, (int)vecExit.z);
+			NTF_SVCreateFail(tString);
+			return;
+		}
+
+		flYaw = NTF_SetInputLimits((float)atof(Cmd_Argv(8)), 0, 360);
+		iTeam = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(9), NULL, 10), 0, 4);
+		vecAngles = Vector(0, flYaw, 0);
+
+		if(!NTF_CreateTeleportPair(vecOrigin, vecExit, vecAngles, iTeam))
+			return;
+
+		sprintf(tString, "ntfsv_create <ntf_teleport> Entrance (%d %d %d), Exit (%d %d %d).",
+			(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z,
+			(int)vecExit.x, (int)vecExit.y, (int)vecExit.z);
+		NTF_ServerLogCommand(NULL, tString);
+		return;
+	}
+
+	// -------------------------------------------------------------------
+	// ntf_restock <x y z> <team> <kind 0..127> <respawn>		@ 00085930
+	// -------------------------------------------------------------------
+	if(FStrEq(Cmd_Argv(1), "ntf_restock") && Cmd_Argc() == 8)
+	{
+		if(UTIL_GetEntityCount("ntf_restock") > 31)
+		{
+			NTF_SVCreateFail("[NEOTF] ERROR in ntfsv_create(): Max Restock Item limit reached.\n");
+			return;
+		}
+		if(!NTF_SVCreateOrigin(vecOrigin))
+			return;
+
+		// No floor drop and no lift: the box is checked at the origin.
+		if(!UTIL_CheckBox(vecOrigin, Vector(32, 32, 64)))
+		{
+			sprintf(tString, "[NEOTF] Spawn Co-ord Error: Can't place \"ntf_restock\" from Origin (%d %d %d).\n",
+				(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+			NTF_SVCreateFail(tString);
+			return;
+		}
+
+		iTeam  = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(5), NULL, 10), 0, 4);
+		iValue = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(6), NULL, 10), 0, 127);
+		flRespawn = NTF_SetInputLimits((float)atof(Cmd_Argv(7)), 10, 300);
+
+		if(!NTF_AmmoRestock(NULL, vecOrigin, iTeam, iValue, flRespawn))
+			return;
+
+		sprintf(tString, "[NEOTF] ntfsv_create <ntf_restock> Origin (%d %d %d).",
+			(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+		NTF_ServerLogCommand(NULL, tString);
+		return;
+	}
+
+	// Silence "set but not used" on the locals only some arms touch.
+	(void)pEnt;
+	(void)iMine;
+	(void)tName;
 }
 
 //-----------------------------------------------------------------------------
