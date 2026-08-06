@@ -3922,3 +3922,201 @@ edict_t *NeoTFPlayerView(edict_t *pEntity)
 	}
 	return pView;
 }
+
+// NTF_SetPlayerVars @ 00117470 -- the "ntf_impulse <var> <value>" per-player settings handler.
+void NTF_SetPlayerVars(edict_t *pEntity)
+{
+	if(!NeoTFIsPlayer(pEntity))
+		return;
+	int v1 = ENTINDEX(pEntity) - 1;
+	char s[256];
+	s[0] = 0;
+
+	const char *arg1 = CMD_ARGV(1);
+	if(!strcmp(arg1, "help"))
+	{
+		sprintf(s, "Usage: ntf_impulse <cvar name> <setting>,\n Input \"help\" as <setting> to display cvar options.\n");
+		NeoTFNoSpamTalkEntity(pEntity, s);
+		return;
+	}
+	if(!strcmp(arg1, "list"))
+	{
+		if(EntTimes[ENTINDEX(pEntity)].NextTalk <= gpGlobals->time)
+		{
+			NTF_PrintConEntity(pEntity, "Player VAR List: <name> | <setting type>\n");
+			NTF_PrintConEntity(pEntity, "landminetype | interger \n");
+			NTF_PrintConEntity(pEntity, "medscanoff | boolean>\n");
+			NTF_PrintConEntity(pEntity, "medscandelay | float \n");
+			NTF_PrintConEntity(pEntity, "radarmode | bitmask\n");
+			NTF_PrintConEntity(pEntity, "hudprintfix | boolean\n");
+			NTF_PrintConEntity(pEntity, "nohudhelp | boolean\n");
+			EntTimes[ENTINDEX(pEntity)].NextTalk = gpGlobals->time + 1.0;
+		}
+		return;
+	}
+
+	if(!strcmp(arg1, "landminetype"))
+	{
+		if(CMD_ARGC() == 2)
+		{
+			sprintf(s, "\"landminetype\" = %d.\n", PlayerVar[v1].landminetype);
+			NeoTFNoSpamTalkEntity(pEntity, s);
+			return;
+		}
+		if(CMD_ARGC() != 3) return;
+		const char *arg2 = CMD_ARGV(2);
+		if(!strcmp(arg2, "help"))
+		{
+			sprintf(s, "Land Mine settings:  0=NORMAL, 1=STICKY+USE, 2=STICKY-ONLY .\n");
+			NeoTFNoSpamTalkEntity(pEntity, s);
+			return;
+		}
+		if(UTIL_IsInputNumber(arg2))
+		{
+			int v = (int)NTF_SetInputLimits((float)atoi(arg2), 0.0, 2.0);
+			if(PlayerVar[v1].landminetype != v)
+			{
+				PlayerVar[v1].landminetype = v;
+				sprintf(s, "Setting \"landminetype\" to %d.\n", v);
+				NeoTFNoSpamTalkEntity(pEntity, s);
+			}
+		}
+	}
+	else if(!strcmp(arg1, "medscanoff"))
+	{
+		if(CMD_ARGC() == 2)
+		{
+			sprintf(s, "\"medscanoff\" = %d.\n", PlayerVar[v1].medscanoff);
+			NeoTFNoSpamTalkEntity(pEntity, s);
+			return;
+		}
+		if(CMD_ARGC() != 3) return;
+		const char *arg2 = CMD_ARGV(2);
+		if(!strcmp(arg2, "help"))
+		{
+			sprintf(s, "Med Scanner settings:  0 = ENABLED, 1 = DISABLED.\n");
+			NeoTFNoSpamTalkEntity(pEntity, s);
+			return;
+		}
+		if(UTIL_IsInputNumber(arg2))
+		{
+			int v = (int)NTF_SetInputLimits((float)atoi(arg2), 0.0, 1.0);
+			if(PlayerVar[v1].medscanoff != v)
+			{
+				PlayerVar[v1].medscanoff = v;
+				sprintf(s, "Setting \"medscanoff\" to %d.\n", v);
+				NeoTFNoSpamTalkEntity(pEntity, s);
+			}
+		}
+	}
+	else if(!strcmp(arg1, "medscandelay"))
+	{
+		if(CMD_ARGC() == 2)
+		{
+			sprintf(s, "\"medscandelay\" = %0.2f.\n", PlayerVar[v1].medscandelay);
+			NeoTFNoSpamTalkEntity(pEntity, s);
+			return;
+		}
+		if(CMD_ARGC() != 3) return;
+		const char *arg2 = CMD_ARGV(2);
+		if(!strcmp(arg2, "help"))
+		{
+			sprintf(s, "Settings: 1.0 to 10.0 second min/max scan delay.\n");
+			NeoTFNoSpamTalkEntity(pEntity, s);
+			return;
+		}
+		if(UTIL_IsInputNumber(arg2))
+		{
+			float v = NTF_SetInputLimits((float)atof(arg2), 1.0, 10.0);
+			if(PlayerVar[v1].medscandelay != v)
+			{
+				PlayerVar[v1].medscandelay = v;
+				sprintf(s, "Setting \"medscandelay\" to %0.2f.\n", (double)v);
+				NeoTFNoSpamTalkEntity(pEntity, s);
+			}
+		}
+	}
+	else if(!strcmp(arg1, "radarmode"))
+	{
+		if(CMD_ARGC() == 2)
+		{
+			sprintf(s, "\"radarmode\" = %d.\n", PlayerVar[v1].radarmode);
+			NeoTFNoSpamTalkEntity(pEntity, s);
+			return;
+		}
+		if(CMD_ARGC() != 3) return;
+		const char *arg2 = CMD_ARGV(2);
+		if(!strcmp(arg2, "help"))
+		{
+			sprintf(s, "Radar Modes:  0 = SCAN ALL, 1 = SCAN PLAYER,\n 2 = SCAN TFCMECH, 4 = SCAN NEOTFMECH.\n");
+			NeoTFNoSpamTalkEntity(pEntity, s);
+			return;
+		}
+		if(UTIL_IsInputNumber(arg2))
+		{
+			int v = (int)NTF_SetInputLimits((float)atoi(arg2), 0.0, 7.0);
+			if(PlayerVar[v1].radarmode != v)
+			{
+				PlayerVar[v1].radarmode = v;
+				sprintf(s, "Setting \"radarmode\" to %d.\n", v);
+				NeoTFNoSpamTalkEntity(pEntity, s);
+			}
+		}
+	}
+	else if(!strcmp(arg1, "hudprintfix"))
+	{
+		if(CMD_ARGC() == 2)
+		{
+			sprintf(s, "\"hudprintfix\" = %d.\n", PlayerVar[v1].hudprintfix);
+			NeoTFNoSpamTalkEntity(pEntity, s);
+			return;
+		}
+		if(CMD_ARGC() != 3) return;
+		const char *arg2 = CMD_ARGV(2);
+		if(!strcmp(arg2, "help"))
+		{
+			sprintf(s, "Hud Print settings:  0 = OFF, 1 = PRINT TALK.\n");
+			NeoTFNoSpamTalkEntity(pEntity, s);
+			return;
+		}
+		if(UTIL_IsInputNumber(arg2))
+		{
+			int v = (int)NTF_SetInputLimits((float)atoi(arg2), 0.0, 1.0);
+			if(PlayerVar[v1].hudprintfix != v)
+			{
+				PlayerVar[v1].hudprintfix = v;
+				sprintf(s, "Setting \"hudprintfix\" to %d.\n", v);
+				NeoTFNoSpamTalkEntity(pEntity, s);
+			}
+		}
+	}
+	else if(!strcmp(arg1, "nohudhelp"))
+	{
+		if(CMD_ARGC() == 2)
+		{
+			sprintf(s, "\"nohudhelp\" = %d.\n", PlayerVar[v1].nohudhelp);
+			NeoTFNoSpamTalkEntity(pEntity, s);
+			return;
+		}
+		if(CMD_ARGC() == 3)
+		{
+			const char *arg2 = CMD_ARGV(2);
+			if(!strcmp(arg2, "help"))
+			{
+				sprintf(s, "Hud Help Msg settings:  0 = RECEIVE, 1 = IGNORE.\n");
+				NeoTFNoSpamTalkEntity(pEntity, s);
+				return;
+			}
+			if(UTIL_IsInputNumber(arg2))
+			{
+				int v = (int)NTF_SetInputLimits((float)atoi(arg2), 0.0, 1.0);
+				if(PlayerVar[v1].nohudhelp != v)
+				{
+					PlayerVar[v1].nohudhelp = v;
+					sprintf(s, "Setting \"nohudhelp\" to %d.\n", v);
+					NeoTFNoSpamTalkEntity(pEntity, s);
+				}
+			}
+		}
+	}
+}
