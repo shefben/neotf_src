@@ -3738,3 +3738,144 @@ int SENTENCEG_Lookup(const char *sample, char *sentencenum)
 {
 	return -1;   // NeoTF ships no sentence table; callers treat -1 as "not found".
 }
+
+// dword_602474 @0x602474 -- per-team "hunt" flag array (set to -1 to hunt a team).
+int g_iTeamHunt[4];
+
+// NeoTFIsHunted @ 00110984 -- a named player who is a llama (class 11, LlamaTime 0) or on a hunted team.
+bool NeoTFIsHunted(edict_t *pEntity)
+{
+	if(!pEntity || !OFFSET(pEntity)) return false;
+	if(!FStrEq(STRING(pEntity->v.netname), "") && FStrEq(STRING(pEntity->v.classname), "player"))
+	{
+		if(pEntity->v.playerclass == 11)
+		{
+			if(EntTimes[ENTINDEX(pEntity)].LlamaTime == 0.0)
+				return true;
+		}
+		if(g_iTeamHunt[pEntity->v.team - 1] == -1)
+			return true;
+	}
+	return false;
+}
+
+// ===== beam subsystem (CBeam-style, driven through pev fields) =====
+
+// NTF_BeamCreate @ 000c7654 -- spawn a white "beam" custom entity for the given sprite.
+edict_t *NTF_BeamCreate(const char *pszSprite, int iWidth)
+{
+	edict_t *pBeam = CREATE_NAMED_ENTITY(MAKE_STRING("beam"));
+	if(!pBeam) return NULL;
+	pBeam->v.flags |= FL_CUSTOMENTITY;
+	pBeam->v.rendercolor = Vector(255, 255, 255);
+	pBeam->v.renderamt = 255;
+	pBeam->v.animtime = 0;
+	pBeam->v.frame = 0;
+	pBeam->v.rendermode = 0;
+	pBeam->v.sequence = 0;
+	pBeam->v.skin = 0;
+	pBeam->v.body = 0;
+	pBeam->v.model = MAKE_STRING(pszSprite);
+	pBeam->v.modelindex = PRECACHE_MODEL((char *)pszSprite);
+	pBeam->v.scale = (float)iWidth;
+	DispatchSpawn(pBeam);
+	NEOFLAG(pBeam, 3);
+	return pBeam;
+}
+
+// NTF_BeamSetEndEntity @ 000c782c -- point the beam end at an entity index (packed into skin).
+void NTF_BeamSetEndEntity(edict_t *pBeam, int iEndEnt)
+{
+	const char *cn = STRING(pBeam->v.classname);
+	if(!FStrEq(cn,"beam") && !FStrEq(cn,"env_beam") && !FStrEq(cn,"env_laser"))
+		return;
+	pBeam->v.skin = ((pBeam->v.skin & 0xF000) << 12) | (iEndEnt & 0xFFF);
+	pBeam->v.aiment = INDEXENT(iEndEnt);
+}
+
+// NTF_RelinkBeam @ 000c7900 -- recompute the beam bbox from its two endpoints.
+void NTF_RelinkBeam(edict_t *pBeam)
+{
+	const char *cn = STRING(pBeam->v.classname);
+	if(!FStrEq(cn,"beam") && !FStrEq(cn,"env_beam") && !FStrEq(cn,"env_laser"))
+		return;
+
+	int type = pBeam->v.rendermode & 0xF;
+
+	Vector vecA, vecB;
+	bool haveA = false, haveB = false;
+
+	if(type == 2)
+	{
+		edict_t *pE = INDEXENT(pBeam->v.sequence & 0xFFF);
+		if(pE) { vecA = pE->v.origin; haveA = true; }
+	}
+	if(!haveA)
+		vecA = pBeam->v.origin;
+
+	if(type == 0 || type == 3)
+	{
+		vecB = pBeam->v.angles;
+		haveB = true;
+	}
+	if(!haveB)
+	{
+		edict_t *pE = INDEXENT(pBeam->v.skin & 0xFFF);
+		if(pE)
+			vecB = pE->v.origin;
+		else
+			vecB = pBeam->v.angles;
+	}
+
+	Vector mins, maxs;
+	mins.x = (vecA.x < vecB.x) ? vecA.x : vecB.x;
+	mins.y = (vecB.y > vecA.y) ? vecA.y : vecB.y;
+	mins.z = (vecA.z < vecB.z) ? vecA.z : vecB.z;
+	maxs.x = (vecA.x > vecB.x) ? vecA.x : vecB.x;
+	maxs.y = (vecB.y < vecA.y) ? vecB.y : vecA.y;
+	maxs.z = (vecA.z > vecB.z) ? vecA.z : vecB.z;
+
+	mins = mins - pBeam->v.origin;
+	maxs = maxs - pBeam->v.origin;
+	UTIL_SetSize(&pBeam->v, mins, maxs);
+	UTIL_SetOrigin(&pBeam->v, pBeam->v.origin);
+}
+
+// NTF_BeamPointEntInit @ 000c7cfc -- anchor beam start at a point, end at an entity.
+void NTF_BeamPointEntInit(edict_t *pBeam, const Vector &vecStart, int iEndEnt)
+{
+	const char *cn = STRING(pBeam->v.classname);
+	if(!FStrEq(cn,"beam") && !FStrEq(cn,"env_beam") && !FStrEq(cn,"env_laser"))
+		return;
+	pBeam->v.rendermode = (pBeam->v.rendermode & 0xF0) | 1;
+	pBeam->v.origin = vecStart;
+	NTF_BeamSetEndEntity(pBeam, iEndEnt);
+	pBeam->v.sequence &= 0xFFF;
+	pBeam->v.skin &= 0xFFF;
+	NTF_RelinkBeam(pBeam);
+}
+
+// NTF_Tripbeam @ 000cc64c -- a team-coloured laser tripbeam from the player to vecEnd.
+void NTF_Tripbeam(edict_t *pEntity, Vector vecEnd)
+{
+	edict_t *pBeam = NTF_BeamCreate("sprites/laserbeam.spr", 10);
+	if(!pBeam) return;
+	NTF_BeamPointEntInit(pBeam, vecEnd, ENTINDEX(pEntity));
+	pBeam->v.euser1 = pEntity;
+	pEntity->v.euser3 = pBeam;
+	pBeam->v.euser2 = pEntity->v.euser1;
+
+	float r, g, b;
+	switch(pEntity->v.team)
+	{
+	case 1:  r = 0;   g = 0;   b = 255; break;
+	case 2:  r = 255; g = 0;   b = 0;   break;
+	case 3:  r = 255; g = 255; b = 0;   break;
+	case 4:  r = 0;   g = 255; b = 0;   break;
+	default: r = 255; g = 255; b = 255; break;
+	}
+	pBeam->v.rendercolor = Vector(r, g, b);
+	pBeam->v.renderamt = 64;
+	pBeam->v.animtime = 255;
+	pBeam->v.nextthink = gpGlobals->time + 1.0;
+}

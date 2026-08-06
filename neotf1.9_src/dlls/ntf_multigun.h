@@ -144,7 +144,7 @@ extern void         NTF_AdjustPlayerCellAmmo(edict_t *pEntity, int iAmount);    
 extern void         NeoTFSetEntKeyValue(edict_t *pEntity, char *pszKey, char *pszValue);     // 0011310c
 extern int          NTF_GetTeamColormap(int iTeam);                                          // 00114578
 extern void         NEOFLAG(edict_t *pEntity, int iFlag);                                    // 001139b8
-extern void         NTF_SetController(edict_t *pEntity, int iController, float flValue);     // 000c54a8
+extern float        NTF_SetController(edict_t *pEntity, int iController, float flValue);     // 000c54a8
 extern void         NeoTFLogCommand(edict_t *pEntity, char *pszCommand);                     // 000b1110
 extern void         NeoTFLogTriggerCommand(edict_t *pEntity, char *pszCommand, edict_t *pAgainst); // 000b1178
 extern void         NeoTFNoSpamTalkEntity(edict_t *pEntity, char *pszMessage);               // 000ee9d0
