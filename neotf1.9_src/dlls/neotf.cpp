@@ -36,6 +36,8 @@ void  NTF_InitPlayerWaypoints(void);
 void  NTF_InitPlayerWaypoints(edict_t *pEntity);
 void  NTF_InitPlayerVars(void);
 void  NTF_InitPlayerVars(edict_t *pEntity);
+void  NTF_InitPlayerList(void);
+void  NTF_InitAnimVars(edict_t *pEntity);
 float NTF_SetCvarLimits(const char *pszCvar, float flMin, float flMax);
 void  NeoTFAddDHelixTrailToEntity(edict_t *pEntity, Vector vecA, Vector vecB,
                                   Vector vecC, int iWidth, bool bFlag, float flLife);
@@ -1000,7 +1002,35 @@ int NeoTFDispatchSpawn(edict_t *pEntity)
         precached_sounds[17] = PRECACHE_SOUND("weapons/glauncher2.wav"); // Grenade launcher 2
 
         if(Features & FEAT_GLYPHS) NeoTFLoadGlyphs();
-        if(Features & FEAT_LOCATION) NeoTFLoadBeacons();
+
+        // --- 1.9 map-init tail (00100f50 worldspawn branch) ------------------
+        // The 1.1 body stopped after precache; 1.9 also seeds team names, the
+        // per-team ally/airstrike state, the waypoint/playervar/playerlist
+        // tables, re-samples the map-change feature bits, and loads the auth
+        // list + welcome message. (The .nli beacon system was replaced by the
+        // area system; FEAT_LOCATION now drives AreaDefInit/AreaDefLoad.)
+        NeoTFSetTeamName(NULL, 0);
+        for(int t = 0; t < 4; ++t)
+        {
+            TeamAlly[t]  = 0;
+            AirStrike[t].NextCallTime = gpGlobals->time;
+        }
+        NTF_InitPlayerWaypoints();
+        NTF_InitPlayerVars();
+        NTF_InitPlayerList();
+        NeoTFSetFeaturesAtMapChange(0, 0);
+        if(Features & FEAT_LOCATION)
+        {
+            AreaDefInit();
+            AreaDefLoad(0);
+        }
+        NeoTFReadAuthList();
+        NeoTFReadWelcomeMsg();
+    }
+    else if(FStrEq(STRING(pEntity->v.classname), "player"))
+    {
+        // 1.9 initialises a spawning player's animation state here.
+        NTF_InitAnimVars(pEntity);
     }
     return 0;
 }
