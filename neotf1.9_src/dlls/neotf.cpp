@@ -41,6 +41,8 @@ void  NTF_InitPlayerList(edict_t *pEntity);
 int   NeoTFClientDisConnect(edict_t *pEntity);
 void  NTF_InitAnimVars(edict_t *pEntity);
 void  NeoTFKillSkullTrail(edict_t *pEntity);
+int   UTIL_GetArmorClass(edict_t *pEntity);
+int   NeoTFPyroHudTarget(edict_t *pEntity);
 void  NeoTFPrecacheModels(void);
 void  NeoTFPrecacheSounds(void);
 extern char g_szMapWad[1024];
@@ -5761,6 +5763,83 @@ int NeoTFClientDisConnect(edict_t *pEntity)
 		NTF_InitPlayerWaypoints(pEntity);
 		NTF_InitPlayerVars(pEntity);
 		NTF_InitPlayerList(pEntity);
+	}
+	return 0;
+}
+
+// UTIL_GetArmorClass @ 0012d15c -- TFC armour class by playerclass.
+// 1 = light, 2 = medium, 3 = heavy; -1 for a non-player / classless slot.
+int UTIL_GetArmorClass(edict_t *pEntity)
+{
+	if(!FStrEq(STRING(pEntity->v.classname), "player"))
+		return -1;
+	int iClass = pEntity->v.playerclass;
+	if(!iClass)
+		return -1;
+	switch(iClass)
+	{
+	case 1: case 2:            return 1;   // scout, sniper
+	case 3: case 6: case 7:    return 3;   // soldier, hwguy, pyro
+	case 4: case 5: case 8:    return 2;   // demoman, medic, spy
+	case 9:                    return 1;   // engineer
+	default:                   return 0;
+	}
+}
+
+// NeoTFPyroHudTarget @ 0009ac90 -- true when a pyro holding the freezethrower
+// is aiming at a live, targetable enemy within 288u and 272u of clear trace.
+// Drives the hud target indicator from NeoTFPlayerPreThink.
+int NeoTFPyroHudTarget(edict_t *pEntity)
+{
+	if(!(Features & FEAT_FREEZETHROWER))
+		return 0;
+	if(pEntity->v.playerclass != 7)              // pyro
+		return 0;
+	if(pEntity->v.deadflag)
+		return 0;
+	if(!UTIL_FindEntityByOwner(pEntity, 0, "ntf_freezethrower"))
+		return 0;
+	if(CVAR_GET_FLOAT("ntf_feature_hudtarget") <= 0.0)
+		return 0;
+	if(NeoTFIsPlayerBot(pEntity))
+		return 0;
+
+	int idx = ENTINDEX(pEntity);
+	int iMaxCryo = (int)NTF_SetCvarLimits("ntf_max_cryogen", 1.0, 255.0);
+	if(iMaxCryo - EntInfo[idx].UsedFreezeThrower <= 0)
+		return 0;
+
+	Vector vecEye = pEntity->v.origin + pEntity->v.view_ofs;
+
+	CBaseEntity *pFind = NULL;
+	while((pFind = UTIL_FindEntityByClassname(pFind, "player")) != NULL)
+	{
+		edict_t *pTarget = pFind->pev->pContainingEntity;
+		if(!pTarget)
+			continue;
+		if((pFind->pev->origin - vecEye).Length() > 288.0)
+			continue;
+		if(NeoTFIsInvulnerable(pTarget))
+			continue;
+		if(UTIL_FindEntityByOwner(pTarget, 2, "ntf_freezethrower"))
+			continue;
+		if(pFind->pev->flags & FL_INWATER)
+			continue;
+		if(pFind->pev->deadflag)
+			continue;
+		if(!FInViewCone2(pTarget, pEntity, 0.69999999f))
+			continue;
+
+		UTIL_MakeVectors(pEntity->v.v_angle + pEntity->v.punchangle);
+		Vector vecEnd = vecEye + gpGlobals->v_forward * 272.0;
+		TraceResult tr;
+		UTIL_TraceLine(vecEye, vecEnd, dont_ignore_monsters, pEntity, &tr);
+		if(!tr.pHit)
+			continue;
+		if(tr.pHit == pTarget
+		   && !NeoTFNoBuildAreas(pTarget, 64)
+		   && NeoTFGetIFF(pEntity, pTarget) == 3)
+			return 1;
 	}
 	return 0;
 }
