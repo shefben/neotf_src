@@ -37,6 +37,8 @@ void  NTF_InitPlayerWaypoints(edict_t *pEntity);
 void  NTF_InitPlayerVars(void);
 void  NTF_InitPlayerVars(edict_t *pEntity);
 void  NTF_InitPlayerList(void);
+void  NTF_InitPlayerList(edict_t *pEntity);
+int   NeoTFClientDisConnect(edict_t *pEntity);
 void  NTF_InitAnimVars(edict_t *pEntity);
 void  NeoTFKillSkullTrail(edict_t *pEntity);
 void  NeoTFPrecacheModels(void);
@@ -5679,4 +5681,86 @@ void NeoTFPrecacheSounds(void)
 
 	if(Features & FEAT_DEVMODE)
 		UTIL_LogPrintf("[NEOTF] Done precaching sounds\n");
+}
+
+// NTF_InitPlayerList @ 00118dd4 -- clear one player's PlayerList record.
+void NTF_InitPlayerList(edict_t *pEntity)
+{
+	int slot = ENTINDEX(pEntity) - 1;
+	if(slot < 0 || slot > 31)
+	{
+		UTIL_LogPrintf(UTIL_VarArgs("DEBUG: INIT_PlayerList: Error locating Player index %d.\n", ENTINDEX(pEntity)));
+		return;
+	}
+	unsigned char *pRec = &PlayerList[164 * slot];
+	*(edict_t **)pRec = NULL;
+	pRec[4]  = 0;
+	pRec[36] = 0;
+}
+
+// NeoTFClientDisConnect @ 00101f14 -- mirror of ClientPutInServer: wipe the
+// whole per-slot state block as the client leaves, then clear the player's
+// waypoint / playervar / playerlist records.
+int NeoTFClientDisConnect(edict_t *pEntity)
+{
+	int idx = ENTINDEX(pEntity);
+	if(idx <= 0)
+		return 0;
+
+	if(Features & FEAT_DEVMODE)
+		UTIL_LogPrintf("[NEOTF] NeoTFClientDisConnect: 0x%x (%s) .\n", pEntity,
+		               (idx < NTF_MAX_ENTS) ? EntChar[idx] : "");
+
+	EntTimes[idx].LastGlyph       = gpGlobals->time;
+	EntTimes[idx].LastRadar       = gpGlobals->time;
+	EntTimes[idx].SpawnTime       = gpGlobals->time;
+	EntTimes[idx].LastSayEnemy    = gpGlobals->time;
+	EntTimes[idx].LastAquaJet     = gpGlobals->time;
+	EntTimes[idx].LastLaserRocket = 0;
+	EntTimes[idx].DieTime         = 0;
+	EntTimes[idx].EventTime       = 0;
+
+	EntInfo[idx].DoneRespawnReset  = 0;
+	EntInfo[idx].SelectedSG        = NULL;
+	EntInfo[idx].SGCamFlags        = 0;
+	EntInfo[idx].AquaJetOn         = 0;
+	EntInfo[idx].UsedFlashGren     = 0;
+	EntInfo[idx].UsedLaserRocket   = 0;
+	EntInfo[idx].UsedAntiMissile   = 0;
+	EntInfo[idx].UsedMultigun      = 0;
+	EntInfo[idx].UsedRemotes       = 0;
+	EntInfo[idx].RemoteAmmo        = 0;
+	EntInfo[idx].UsedLandMines     = 0;
+	EntInfo[idx].UsedCages         = 0;
+	EntInfo[idx].UsedAntiGren      = 0;
+	EntInfo[idx].UsedSensorMines   = 0;
+	EntInfo[idx].JetpackOn         = 0;
+	EntInfo[idx].UsedTeleDisks     = 0;
+	EntInfo[idx].UsedTeleCharges   = 0;
+	EntInfo[idx].UsedFreezeThrower = 0;
+
+	EntInfo2[idx].Gagged         = 0;
+	EntInfo2[idx].Llama          = 0;
+	EntInfo2[idx].CurWeapon      = 0;
+	EntInfo2[idx].unk_12         = 0;
+	EntInfo2[idx].UsedShadowRing = 0;
+	EntInfo2[idx].UsedBouncePad  = 0;
+	EntInfo2[idx].SamLevel       = 0;
+	EntInfo2[idx].UsedSAM        = 0;
+
+	if(idx < NTF_MAX_ENTS)
+	{
+		EntChar[idx][0]   = 0;   // player IP
+		EntChar[idx][64]  = 0;
+		EntChar[idx][96]  = 0;
+		EntChar[idx][128] = 0;   // status-bar text
+	}
+
+	if(FStrEq(STRING(pEntity->v.classname), "player"))
+	{
+		NTF_InitPlayerWaypoints(pEntity);
+		NTF_InitPlayerVars(pEntity);
+		NTF_InitPlayerList(pEntity);
+	}
+	return 0;
 }

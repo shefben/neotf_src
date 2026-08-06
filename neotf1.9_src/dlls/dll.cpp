@@ -126,6 +126,7 @@ BOOL ClientConnect( edict_t *pEntity, const char *pszName, const char *pszAddres
 
 void ClientDisconnect( edict_t *pEntity )
 {
+	NeoTFClientDisConnect(pEntity);
    (*other_gFunctionTable.pfnClientDisconnect)(pEntity);
 }
 

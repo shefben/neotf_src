@@ -778,6 +778,7 @@ extern int NeoTFClientPutInServer(edict_t *pEntity);
 extern int NeoTFPlayerPreThink(edict_t *pEntity);
 extern int NeoTFPlayerPostThink(edict_t *pEntity);
 extern int NeoTFStartFrame(void);
+extern int  NeoTFClientDisConnect(edict_t *pEntity);        // 00101f14
 extern void NeoTFClientConnect( edict_t *pEntity, const char *pszName, const char *pszAddress, char szRejectReason[ 128 ]  );
 extern void NeoTFSpyChat(edict_t *pEntity);
 extern void NeoTFRadar(edict_t *pEntity);
