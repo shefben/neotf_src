@@ -9,8 +9,43 @@
 #include "engine.h"
 
 #include "neotf.h"
+#include <direct.h>
 #include "ntf_admin.h"		// NeoTF_AdminCommands / ...CvarCommand / ...CamCommand,
 							// NeoTFAdminCamThink, NTF_MP3Playlist
+
+// --- 1.9 init/registration layer, defined at the bottom of this file --------
+void  NeoTFStartupMessages(void);
+void  NeoTFRegisterCvars(void);
+void  NeoTFRegisterCommands(void);
+void  NeoTFRegisterUserMessages(void);
+void  NeoTFSetFeatures(void);
+void  NeoTFSetFeaturesAtMapChange(int iOldFeatures, int iOldFeatures2);
+void  NeoTFMsgConsole(void);
+void  NeoTFDumpMsgConsole(void);
+void  NeoTFGetMsgConsole(void);
+void  NeoTFDeleteMsgConsole(void);
+void  NTF_SVReloadConfig(void);
+void  NTF_SVExecConfigFile(void);
+edict_t *NTF_GetBodyQueueHead(void);
+int   NTF_BodyQueueFix(void);
+void  NTF_HudHelpMsgAll(const char *pszText, int iChannel);
+void  NeoTFLoadHelp(void);
+void  NeoTFDisplayHelp(edict_t *pEntity, int iFile);
+float NTF_SetCvarLimits(const char *pszCvar, float flMin, float flMax);
+void  NeoTFAddDHelixTrailToEntity(edict_t *pEntity, Vector vecA, Vector vecB,
+                                  Vector vecC, int iWidth, bool bFlag, float flLife);
+void  NeoTFBuildTimeConsole(void);
+void  NTF_SVConTeamList(void);   void NTF_SVConExecPlayer(void);
+void  NTF_SVConExecAll(void);    void NTF_SVConExecTeam(void);
+void  NTF_SVConCreate(void);     void NTF_SVConRemoveEnt(void);
+void  NTF_SVConCsay(void);       void NTF_SVConCommand(void);
+
+extern int   ntfDidRegister;
+extern float NextEntityCheck, NextMsgCheck;
+extern float g_flNextGravityCheck, g_flConfigReloadTime, g_flBodyQueueDetectTime;
+extern float g_flNextBodyQueueFix, g_flNextSpeedballCheck, g_flNextHudHelp;
+extern int   g_iHudHelpIndex, g_iMaxMultiguns;
+extern edict_t *g_pBodyQueueHead;   // ntf_svcmd.cpp
 
 int precached_models[256];
 int precached_sounds[256];
@@ -204,135 +239,22 @@ cvar_t neotf = {"neotf", "0"};  // NEW in 1.9
 
 void NeoTFGameDLLInit()
 {
-	sprintf(NTFVersion, "1.9.0");
-	CVAR_REGISTER(&ntf_logengmsg);
-	CVAR_REGISTER(&ntf_feature_spychat);
-	CVAR_REGISTER(&ntf_feature_radar);
-	CVAR_REGISTER(&ntf_feature_glyphs);
-	CVAR_REGISTER(&ntf_feature_flashgren);
-	CVAR_REGISTER(&ntf_feature_noplayerscores);
-	CVAR_REGISTER(&ntf_feature_sgcamera);
-	CVAR_REGISTER(&ntf_feature_laserrocket);
-	CVAR_REGISTER(&ntf_feature_aquaspy);
-	CVAR_REGISTER(&ntf_feature_antimissile);
-	CVAR_REGISTER(&ntf_feature_devmode);
-	CVAR_REGISTER(&ntf_feature_multigun);
-	CVAR_REGISTER(&ntf_feature_flamegun);
-	CVAR_REGISTER(&ntf_feature_teslacoil);
-	CVAR_REGISTER(&ntf_feature_location);
-	CVAR_REGISTER(&ntf_feature_meddisp);
-	CVAR_REGISTER(&ntf_feature_airstrike);
-	CVAR_REGISTER(&ntf_feature_grenlaunch);
-	CVAR_REGISTER(&ntf_feature_rocklaunch);
-	CVAR_REGISTER(&ntf_feature_lrlaunch);
-	CVAR_REGISTER(&ntf_feature_share_spy);
-	CVAR_REGISTER(&ntf_feature_share_hwguy);
-	CVAR_REGISTER(&ntf_feature_funkytrails);
-	CVAR_REGISTER(&ntf_feature_exclusive);
-	CVAR_REGISTER(&ntf_feature_custommodels);
-	CVAR_REGISTER(&ntf_flashgren_hurt_team);
-	CVAR_REGISTER(&ntf_feature_landmine);
-	CVAR_REGISTER(&ntf_feature_antigren);
-	CVAR_REGISTER(&ntf_feature_crowbarmg);
-	CVAR_REGISTER(&ntf_feature_undisguise);
-	CVAR_REGISTER(&ntf_feature_sensormines);
-	CVAR_REGISTER(&ntf_feature_jetpack);
-	CVAR_REGISTER(&ntf_auth_default);
-	CVAR_REGISTER(&ntf_max_remotes);
-	CVAR_REGISTER(&ntf_max_multiguns);
-	CVAR_REGISTER(&ntf_max_antimissile);
-	CVAR_REGISTER(&ntf_max_landmines);
-	CVAR_REGISTER(&ntf_max_sensormines);
-	CVAR_REGISTER(&ntf_airstrike_interval);
-	CVAR_REGISTER(&ntf_mg_armor);
-	CVAR_REGISTER(&ntf_landmine_armor);
-	CVAR_REGISTER(&ntf_cage_armor);
-	CVAR_REGISTER(&ntf_antigren_armor);
-	CVAR_REGISTER(&ntf_antimissile_armor);
-	CVAR_REGISTER(&ntf_sensormine_armor);
-	CVAR_REGISTER(&ntf_jetpack_armor);
-	CVAR_REGISTER(&ntf_flashgren_ammo);
-	CVAR_REGISTER(&ntf_ag_destroys_ng);
-	CVAR_REGISTER(&ntf_ag_destroys_missile);
-	CVAR_REGISTER(&ntf_ag_destroys_misc);
-	CVAR_REGISTER(&ntf_old_remotes);
-	CVAR_REGISTER(&ntf_apache_ammo);
-	CVAR_REGISTER(&ntf_disable_nobuild);
-	CVAR_REGISTER(&ntf_feature_tripmine);
-	CVAR_REGISTER(&ntf_max_tripmines);
-	CVAR_REGISTER(&ntf_tripmine_armor);
-	CVAR_REGISTER(&ntf_capture_mg);
-	CVAR_REGISTER(&ntf_feature_admin);
-	CVAR_REGISTER(&ntf_version);
-	CVAR_REGISTER(&ntf_max_cages);
-	CVAR_REGISTER(&ntf_cage_recage);
-	CVAR_REGISTER(&ntf_cage_torture1);
-	CVAR_REGISTER(&ntf_cage_torture2);
-	CVAR_REGISTER(&ntf_cage_torture3);
-	CVAR_REGISTER(&ntf_cage_cmdkill);
-	CVAR_REGISTER(&ntf_feature_teledisk);
-	CVAR_REGISTER(&ntf_disk_malfunction);
-	CVAR_REGISTER(&ntf_disk_telefrag);
-	CVAR_REGISTER(&ntf_disk_charges);
-	CVAR_REGISTER(&ntf_feature_statusbar);
-	CVAR_REGISTER(&ntf_feature_freezethrower);
-	CVAR_REGISTER(&ntf_max_cryogen);
-	CVAR_REGISTER(&ntf_feature_shadowring);
-	CVAR_REGISTER(&ntf_shadowring_time);
-	CVAR_REGISTER(&ntf_shadowring_noflag);
-	CVAR_REGISTER(&ntf_feature_bouncepad);
-	CVAR_REGISTER(&ntf_bouncepad_armor);
-	CVAR_REGISTER(&ntf_usebounce_armor);
-	CVAR_REGISTER(&ntf_feature_displacer);
-	CVAR_REGISTER(&ntf_feature_biocannon);
-	CVAR_REGISTER(&ntf_feature_samlauncher);
-	CVAR_REGISTER(&ntf_samlauncher_armor);
-	CVAR_REGISTER(&ntf_feature_hoverboard);
-	CVAR_REGISTER(&ntf_hoverboard_speed);
-	CVAR_REGISTER(&ntf_hoverboard_armordrain);
-	CVAR_REGISTER(&ntf_hoverboard_armor);
-	CVAR_REGISTER(&ntf_feature_mortar);
-	CVAR_REGISTER(&ntf_mortar_interval);
-	CVAR_REGISTER(&ntf_mortar_armor);
-	CVAR_REGISTER(&ntf_helptype);
-	CVAR_REGISTER(&ntf_llamasounds);
-	CVAR_REGISTER(&ntf_feature_togglemenu);
-	CVAR_REGISTER(&ntf_feature_hudtarget);
-	CVAR_REGISTER(&ntf_feature_admintools);
-	CVAR_REGISTER(&ntf_feature_snarks);
-	CVAR_REGISTER(&ntf_snark_armor);
-	CVAR_REGISTER(&ntf_max_snarks);
-	CVAR_REGISTER(&ntf_feature_saberdisc);
-	CVAR_REGISTER(&ntf_saberdisc_charge);
-	CVAR_REGISTER(&ntf_saberdisc_range);
-	CVAR_REGISTER(&ntf_feature_beamladder);
-	CVAR_REGISTER(&ntf_beamladder_autodisable);
-	CVAR_REGISTER(&ntf_beamladder_armor);
-	CVAR_REGISTER(&ntf_feature_voxtime);
-	CVAR_REGISTER(&ntf_vox_interval);
-	CVAR_REGISTER(&ntf_feature_airpod);
-	CVAR_REGISTER(&ntf_airpod_armor);
-	CVAR_REGISTER(&ntf_feature_powerup);
-	CVAR_REGISTER(&ntf_nailgren_fix);
-	CVAR_REGISTER(&ntf_hudtextpro_fix);
-	CVAR_REGISTER(&ntf_feature_flare);
-	CVAR_REGISTER(&ntf_feature_hlmp3);
-	CVAR_REGISTER(&ntf_feature_tentacle);
-	CVAR_REGISTER(&ntf_feature_barnacle);
-	CVAR_REGISTER(&ntf_feature_mappowerup);
-	CVAR_REGISTER(&ntf_feature_mapweapon);
-	CVAR_REGISTER(&ntf_feature_xentree);
-	CVAR_REGISTER(&ntf_feature_loadconfig);
-	CVAR_REGISTER(&ntf_hudhelp_interval);
-	CVAR_REGISTER(&ntf_test_value1);
-	CVAR_REGISTER(&ntf_test_value2);
-	CVAR_REGISTER(&ntf_test_value3);
-	CVAR_REGISTER(&ntf_feature_devtest);
-	CVAR_REGISTER(&ntf_disabled);
-	CVAR_REGISTER(&neotf);
+	sprintf(NTFVersion, "1.9.0");   // port-side: 1.1 set it here; 1.9 sets it via ntf_version
 
-    GlyphCount = 0;
-    BeaconCount = 0;
+	NeoTFStartupMessages();
+	NeoTFRegisterCvars();
+	NeoTFRegisterCommands();
+
+	g_flNextBodyQueueFix   = 0;
+	g_flNextHudHelp        = 1000000000.0;
+	g_flNextSpeedballCheck = 1000000000.0;
+	GlyphCount             = 0;
+	g_pBodyQueueHead       = NULL;
+	g_iMaxMultiguns        = 0;
+	g_iHudHelpIndex        = 0;
+
+	NeoTFLoadHelp();
+	NeoTFReadMsg();
 }
 
 int NeoTFPlayerPreThink(edict_t *pEntity)
@@ -2440,30 +2362,237 @@ void NeoTFRockLaunchBuild(edict_t *pPlayer, edict_t *pMultigun)
 }
 
 
+// NeoTFStartFrame @ 00102f18 -- the per-frame heart of the mod. Four
+// independent time gates: a 10 s cvar/feature refresh, a 0.1 s entity sweep,
+// a 300 s stored-message check, and the hud-help rotation.
 int NeoTFStartFrame(void)
 {
-	if(gpGlobals->time > NextCvarCheck)
-    {
-    	int OldFeatures = Features;
-    	Features = FEAT_NONE;
-        if(OldFeatures & FEAT_CUSTOMMODELS) Features |= FEAT_CUSTOMMODELS;
-        if(OldFeatures & FEAT_GLYPHS) Features |= FEAT_GLYPHS;
-	    Features |= CVAR_GET_FLOAT("ntf_feature_spychat") ? FEAT_SPYCHAT : 0;
-	    Features |= CVAR_GET_FLOAT("ntf_feature_radar") ? FEAT_RADAR : 0;
-	    Features |= CVAR_GET_FLOAT("ntf_feature_flashgren") ? FEAT_FLASHGREN : 0;
-        Features |= CVAR_GET_FLOAT("ntf_feature_noplayerscores") ? FEAT_NOPLAYERSCORES : 0;
-        Features |= CVAR_GET_FLOAT("ntf_feature_sgcamera") ? FEAT_SGCAMERA : 0;
-        Features |= CVAR_GET_FLOAT("ntf_feature_laserrocket") ? FEAT_LASERROCKET : 0;
-        Features |= CVAR_GET_FLOAT("ntf_feature_aquaspy") ? FEAT_AQUASPY : 0;
-        Features |= CVAR_GET_FLOAT("ntf_feature_antimissile") ? FEAT_ANTIMISSILE : 0;
-        Features |= CVAR_GET_FLOAT("ntf_feature_devmode") ? FEAT_DEVMODE : 0;
-        Features |= CVAR_GET_FLOAT("ntf_feature_multigun") ? FEAT_MULTIGUN : 0;
-        Features |= CVAR_GET_FLOAT("ntf_feature_location") ? FEAT_LOCATION : 0;
-        Features |= CVAR_GET_FLOAT("ntf_feature_meddisp") ? FEAT_MEDDISP : 0;
-        Features |= CVAR_GET_FLOAT("ntf_feature_airstrike") ? FEAT_AIRSTRIKE : 0;
+	// ---- 10 s: feature masks, version cvars, user messages -----------------
+	if(NextCvarCheck < gpGlobals->time)
+	{
+		// A map with trigger_gravity breaks the beam ladder, so disable it.
+		if((Features2 & FEAT2_BEAMLADDER) && CVAR_GET_FLOAT("ntf_beamladder_autodisable") > 0.0)
+		{
+			if(g_flNextGravityCheck < gpGlobals->time)
+			{
+				if(CVAR_GET_FLOAT("ntf_feature_devmode") > 1.0)
+					UTIL_LogPrintf("[NEOTF] Checking for trigger_gravity...\n");
+				if(UTIL_FindEntityByClassname((CBaseEntity *)NULL, "trigger_gravity"))
+				{
+					UTIL_LogPrintf("[NEOTF] trigger_gravity entity found...disabling beamladder!\n");
+					CVAR_SET_FLOAT("ntf_feature_beamladder", 0);
+				}
+				g_flNextGravityCheck = gpGlobals->time + 600.0;
+			}
+		}
 
-    	NextCvarCheck = gpGlobals->time + 10;
-    }
+		int iOldFeatures  = Features;
+		int iOldFeatures2 = Features2;
+		NeoTFSetFeatures();
+		NeoTFSetFeaturesAtMapChange(iOldFeatures, iOldFeatures2);
+
+		if(strcmp(CVAR_GET_STRING("ntf_version"), "1.9.0"))
+			CVAR_SET_STRING("ntf_version", "1.9.0");
+		if(strcmp(CVAR_GET_STRING("neotf"), "1"))
+			CVAR_SET_STRING("neotf", "1");
+
+		NeoTFRegisterUserMessages();
+		g_iMaxMultiguns = (int)NTF_SetCvarLimits("ntf_max_multiguns", 0.0, 10.0);
+		NextCvarCheck = gpGlobals->time + 10.0;
+	}
+
+	// ---- 0.1 s: entity sweep ----------------------------------------------
+	if(NextEntityCheck < gpGlobals->time)
+	{
+		if(Features & FEAT_FUNKYTRAILS)
+		{
+			// Blue helix on every rocket that has no trail yet.
+			CBaseEntity *pRocket = NULL;
+			while((pRocket = UTIL_FindEntityByClassname(pRocket, "tf_rpg_rocket")) != NULL)
+			{
+				edict_t *pRocketEdict = pRocket->pev->pContainingEntity;
+				bool bHasTrail = false;
+				CBaseEntity *pTrail = NULL;
+				while((pTrail = UTIL_FindEntityByClassname(pTrail, "ntf_trail")) != NULL)
+				{
+					if(pTrail->pev->euser2 == pRocketEdict)
+						bHasTrail = true;
+				}
+				if(!bHasTrail)
+					NeoTFAddDHelixTrailToEntity(pRocketEdict, Vector(64, 64, 255),
+					                            Vector(127, 127, 255), Vector(64, 64, 255),
+					                            8, false, 2.0);
+			}
+			// Green helix on engineer (class 9) nails.
+			CBaseEntity *pNail = NULL;
+			while((pNail = UTIL_FindEntityByClassname(pNail, "tf_nailgun_nail")) != NULL)
+			{
+				edict_t *pOwner = pNail->pev->owner;
+				if(!pOwner || pOwner->v.playerclass != 9)
+					continue;
+				edict_t *pNailEdict = pNail->pev->pContainingEntity;
+				bool bHasTrail = false;
+				CBaseEntity *pTrail = NULL;
+				while((pTrail = UTIL_FindEntityByClassname(pTrail, "ntf_trail")) != NULL)
+				{
+					if(pTrail->pev->euser2 == pNailEdict)
+						bHasTrail = true;
+				}
+				if(!bHasTrail)
+					NeoTFAddDHelixTrailToEntity(pNailEdict, Vector(0, 72, 0),
+					                            Vector(0, 72, 0), Vector(0, 72, 0),
+					                            8, false, 2.0);
+			}
+		}
+
+		// Soldier nailgrenade exploit: a primed nailgren that is not resting on
+		// the world gets its think forced so it cannot be carried.
+		if((int)CVAR_GET_FLOAT("ntf_nailgren_fix"))
+		{
+			CBaseEntity *pGren = NULL;
+			while((pGren = UTIL_FindEntityByClassname(pGren, "tf_weapon_nailgrenade")) != NULL)
+			{
+				edict_t *pOwner = pGren->pev->owner;
+				if(!pOwner || !OFFSET(pOwner))
+					continue;
+				edict_t *pGrenEdict = pGren->pev->pContainingEntity;
+				if(!pGrenEdict || pGrenEdict->free)
+					continue;
+
+				bool bExploit = false;
+				if(pGren->pev->movetype == MOVETYPE_BOUNCE && !pGren->pev->solid)
+				{
+					UTIL_MakeVectors(pGren->pev->angles);
+					Vector vecOrigin = pGren->pev->origin;
+					Vector vecEnd    = vecOrigin + gpGlobals->v_forward * 8.0;
+					Vector vecStart  = vecOrigin - gpGlobals->v_forward * 8.0;
+					TraceResult tr;
+					UTIL_TraceLine(vecEnd, vecStart, dont_ignore_monsters, pGrenEdict, &tr);
+					if(tr.fAllSolid || tr.fStartSolid || tr.flFraction < 1.0)
+						bExploit = true;
+				}
+				if(bExploit && pGren->pev->movetype != MOVETYPE_TOSS)
+				{
+					UTIL_LogPrintf("[NEOTF] NeoTFStartFrame: Detected Soldier nailgren exploit.\n");
+					NeoTFLogTriggerCommand(pOwner, "ntf_nailgren_exploit_punishment", pOwner);
+					pGren->pev->enemy    = pOwner;
+					pGren->pev->movetype = MOVETYPE_TOSS;
+				}
+			}
+		}
+
+		// TODO(1.9 port): the ntf_apachenuke detonation + radiation sweep from
+		// this same gate (guarded by FEAT_ADMIN|FEAT_EXCLUSIVE) is NOT ported --
+		// see 00102f18. It needs ntf_apachenuke / ntf_apachenuke_radiation
+		// handling and the nuke explosion sprite index.
+
+		NextEntityCheck = gpGlobals->time + 0.1;
+	}
+
+	// ---- speedball team colour ---------------------------------------------
+	if(Features2 & FEAT2_MAPPOWERUP)
+	{
+		if(g_flNextSpeedballCheck < gpGlobals->time)
+		{
+			CBaseEntity *pBall = NULL;
+			while((pBall = UTIL_FindEntityByString(pBall, "netname", "ntf_speedball")) != NULL)
+			{
+				int iTeam;
+				edict_t *pOwner = pBall->pev->owner;
+				if(pOwner)
+					iTeam = pOwner->v.team;
+				else if(pBall->pev->colormap)
+					iTeam = pBall->pev->team;
+				else
+					continue;
+				int iColormap = NTF_GetTeamColormap(iTeam);
+				if(pBall->pev->colormap != iColormap)
+					pBall->pev->colormap = iColormap;
+			}
+			g_flNextSpeedballCheck = gpGlobals->time + RANDOM_FLOAT(1.0, 1.5);
+		}
+	}
+
+	// ---- 300 s: stored messages -------------------------------------------
+	if(NextMsgCheck < gpGlobals->time)
+	{
+		NeoTFCheckForMsg(NULL);
+		NextMsgCheck = gpGlobals->time + 300.0;
+	}
+
+	// ---- per-map ncf config exec -------------------------------------------
+	if((int)CVAR_GET_FLOAT("ntf_feature_loadconfig"))
+	{
+		if(g_flConfigReloadTime > 0.0 && g_flConfigReloadTime < gpGlobals->time)
+		{
+			NTF_SVExecConfigFile();
+			g_flConfigReloadTime = 0;
+		}
+	}
+
+	// ---- bodyque discovery --------------------------------------------------
+	if(g_flBodyQueueDetectTime > 0.0 && g_flBodyQueueDetectTime < gpGlobals->time)
+	{
+		g_pBodyQueueHead = NTF_GetBodyQueueHead();
+		if((int)CVAR_GET_FLOAT("ntf_feature_devmode"))
+		{
+			if(g_pBodyQueueHead)
+				UTIL_LogPrintf("[NEOTF] NeoTFStartFrame: Detected bodyque entity.\n");
+			else
+				UTIL_LogPrintf("[NEOTF] NeoTFStartFrame: ERROR detecting bodyque entity.\n");
+		}
+		g_flBodyQueueDetectTime = 0;
+	}
+
+	// ---- bodyque flag repair (only matters with mp_flashlight on) ----------
+	if((int)CVAR_GET_FLOAT("mp_flashlight"))
+	{
+		if(g_flNextBodyQueueFix > 0.0 && g_flNextBodyQueueFix < gpGlobals->time)
+		{
+			int iFixed = NTF_BodyQueueFix();
+			if(iFixed)
+			{
+				char s[128];
+				sprintf(s, "[NEOTF] Fixed %d Bodyque entities.\n", iFixed);
+				UTIL_LogPrintf(s);
+			}
+			g_flNextBodyQueueFix = gpGlobals->time + 60.0;
+		}
+	}
+
+	// ---- rotating hud help --------------------------------------------------
+	if(CVAR_GET_FLOAT("ntf_hudhelp_interval") > 0.0)
+	{
+		float flInterval = NTF_SetCvarLimits("ntf_hudhelp_interval", 30.0, 120.0);
+		if(g_flNextHudHelp < gpGlobals->time)
+		{
+			char s[128];
+			s[0] = 0;
+			switch(g_iHudHelpIndex)
+			{
+			case 1:
+				strncpy(s, "To open your console:\n press the ~ KEY above TAB key\n", 0x4F);
+				break;
+			case 2:
+				strncpy(s, "For NeoTF Build MENU:\nbind a key to togglemenu in console\n", 0x4F);
+				break;
+			case 3:
+				strncpy(s, "Some Neo commands:\n_special2 buildspecial buildspecial2\ndetspecial detspecial2\n", 0x4F);
+				break;
+			case 4:
+				strncpy(s, "Example key binding, type in console:\nbind F12 togglemenu\n", 0x4F);
+				break;
+			default:
+				strncpy(s, "For NeoTF help list:\nType ntf_help in console\n", 0x4F);
+				break;
+			}
+			NTF_HudHelpMsgAll(s, 1);
+			if(g_iHudHelpIndex++ == 4)
+				g_iHudHelpIndex = 0;
+			g_flNextHudHelp = flInterval + gpGlobals->time;
+		}
+	}
+
 	return 0;
 }
 
@@ -4695,4 +4824,467 @@ void DecalGunshot(TraceResult *pTrace, int iBulletType)
 	edict_t *pHit = pTrace->pHit;
 	if(pHit->v.solid == SOLID_BSP || pHit->v.movetype == MOVETYPE_PUSHSTEP)
 		UTIL_GunshotDecalTrace(pTrace, RANDOM_LONG(0, 4));
+}
+
+// ===========================================================================
+// 1.9 initialisation / registration layer, reversed from NeoTF_i486.so.
+// The 1.1 tree inlined cvar registration into NeoTFGameDLLInit; 1.9 splits it
+// into NeoTFStartupMessages / NeoTFRegisterCvars / NeoTFRegisterCommands /
+// NeoTFRegisterUserMessages and drives features from NeoTFSetFeatures.
+// ===========================================================================
+
+int   ntfDidRegister = 0;            // 1 once user messages are registered
+cvar_t *g_psv_gravity = NULL;        // CVAR_GET_POINTER("sv_gravity")
+float NextEntityCheck = 0;           // 0.1 s entity sweep gate
+float NextMsgCheck    = 0;           // 300 s stored-message gate
+int   g_sprNukeExplosion = 0;        // apachenuke TE_EXPLOSION sprite index (precache)
+
+// The binary keeps these as consecutive .bss ints/floats in one block starting
+// at 0x602474 (the same block whose first four entries are g_iTeamHunt).
+float g_flNextGravityCheck   = 0;    // [266] trigger_gravity sweep, +600 s
+float g_flConfigReloadTime   = 0;    // [267] ncf config exec time
+float g_flBodyQueueDetectTime= 0;    // [268] bodyque detect time
+float g_flNextBodyQueueFix   = 0;    // [269] bodyque bit fix, +60 s
+float g_flNextSpeedballCheck = 0;    // [270] speedball colormap refresh
+float g_flNextHudHelp        = 0;    // [271] hud help interval
+int   g_iHudHelpIndex        = 0;    // [272] hud help rotation 0..4
+int   g_iMaxMultiguns        = 0;    // [273] cached ntf_max_multiguns
+
+static char s_ConnectName[33][546];  // per-slot connect name, minus ":port"
+
+// NeoTFStartupMessages @ 000ee810 -- five banner lines through UTIL_LogPrintf.
+void NeoTFStartupMessages(void)
+{
+	char s[1024];
+	memset(s, 0, sizeof(s));
+	sprintf(&s[0],   "[NEOTF] Copyright (c) 2001-2004 NeoTF Development Team\n");
+	sprintf(&s[128], "[NEOTF] Version: %s compiled on %s\n", "1.9.0", "Dec 27 2004");
+	sprintf(&s[256], "[NEOTF] This product contains contributions from other sources.\n");
+	sprintf(&s[384], "[NEOTF] Please read 'ntf_help.txt' file for a list of credits and contributors.\n");
+	sprintf(&s[512], "[NEOTF] Visit %s for latest updates and information.\n", "http://www.planetneotf.com");
+	int i = 0;
+	while(s[128 * i])
+	{
+		UTIL_LogPrintf(&s[128 * i]);
+		++i;
+	}
+}
+
+// NeoTFRegisterCommands @ 000865c0 -- the 15 server console commands.
+void NeoTFRegisterCommands(void)
+{
+	(*g_engfuncs.pfnAddServerCommand)("ntf_reload",        NeoTFReload);
+	(*g_engfuncs.pfnAddServerCommand)("ntf_msg",           NeoTFMsgConsole);
+	(*g_engfuncs.pfnAddServerCommand)("ntf_dumpmsg",       NeoTFDumpMsgConsole);
+	(*g_engfuncs.pfnAddServerCommand)("ntf_deletemsg",     NeoTFDeleteMsgConsole);
+	(*g_engfuncs.pfnAddServerCommand)("ntf_getmsg",        NeoTFGetMsgConsole);
+	(*g_engfuncs.pfnAddServerCommand)("ntf_build",         NeoTFBuildTimeConsole);
+	(*g_engfuncs.pfnAddServerCommand)("ntf_reload_config", NTF_SVReloadConfig);
+	(*g_engfuncs.pfnAddServerCommand)("ntfsv_teamlist",    NTF_SVConTeamList);
+	(*g_engfuncs.pfnAddServerCommand)("ntfsv_exec",        NTF_SVConExecPlayer);
+	(*g_engfuncs.pfnAddServerCommand)("ntfsv_execall",     NTF_SVConExecAll);
+	(*g_engfuncs.pfnAddServerCommand)("ntfsv_execteam",    NTF_SVConExecTeam);
+	(*g_engfuncs.pfnAddServerCommand)("ntfsv_create",      NTF_SVConCreate);
+	(*g_engfuncs.pfnAddServerCommand)("ntfsv_removeent",   NTF_SVConRemoveEnt);
+	(*g_engfuncs.pfnAddServerCommand)("ntfsv_csay",        NTF_SVConCsay);
+	(*g_engfuncs.pfnAddServerCommand)("ntfsv_command",     NTF_SVConCommand);
+}
+
+// NeoTFRegisterUserMessages @ 00088a28 -- once per run, guarded by ntfDidRegister.
+void NeoTFRegisterUserMessages(void)
+{
+	if(ntfDidRegister)
+		return;
+	if(Features & FEAT_DEVMODE)
+		UTIL_LogPrintf("[NEOTF] Registering user messages...\n");
+	ntfMsgIdConcuss     = REG_USER_MSG("Concuss", 1);
+	ntfMsgIdDeathMsg    = REG_USER_MSG("DeathMsg", -1);
+	ntfMsgIdStatusIcon  = REG_USER_MSG("StatusIcon", -1);
+	ntfMsgIdItemPickup  = REG_USER_MSG("ItemPickup", -1);
+	ntfMsgIdDamage      = REG_USER_MSG("Damage", 12);
+	ntfMsgIdMOTD        = REG_USER_MSG("MOTD", -1);
+	ntfMsgIdStatusText  = REG_USER_MSG("StatusText", -1);
+	ntfMsgIdStatusVal   = REG_USER_MSG("StatusValue", 3);
+	ntfMsgIdSecAmmoVal  = REG_USER_MSG("SecAmmoVal", 2);
+	ntfMsgIdAmmoX       = REG_USER_MSG("AmmoX", 2);
+	ntfMsgIdTextMsg     = REG_USER_MSG("TextMsg", -1);
+	ntfMsgIdAmmoPickup  = REG_USER_MSG("AmmoPickup", 2);
+	ntfMsgIdShowMenu    = REG_USER_MSG("ShowMenu", -1);
+	ntfMsgIdCurWeapon   = REG_USER_MSG("CurWeapon", 3);
+	ntfMsgIdWeaponList  = REG_USER_MSG("WeaponList", -1);
+	ntfMsgIdHideWeapon  = REG_USER_MSG("HideWeapon", 1);
+	ntfMsgIdTeamNames   = REG_USER_MSG("TeamNames", -1);
+	ntfMsgIdHudText     = REG_USER_MSG("HudText", -1);
+	ntfMsgIdServerName  = REG_USER_MSG("ServerName", -1);
+	ntfMsgIdHudTextPro  = REG_USER_MSG("HudTextPro", -1);
+	ntfMsgIdSecAmmoIcon = REG_USER_MSG("SecAmmoIcon", -1);
+	ntfDidRegister = 1;
+}
+
+// NeoTFSetFeatures @ 0008670c -- rebuild both feature bitmasks from cvars.
+// Rebuilt every 10 s by NeoTFStartFrame; map-change-only bits are re-OR'd
+// afterwards by NeoTFSetFeaturesAtMapChange.
+void NeoTFSetFeatures(void)
+{
+	Features = FEAT_NONE;
+	if(CVAR_GET_FLOAT("ntf_feature_flare"))          Features |= FEAT_FLARE;
+	if(CVAR_GET_FLOAT("ntf_feature_spychat"))        Features |= FEAT_SPYCHAT;
+	if(CVAR_GET_FLOAT("ntf_feature_radar"))          Features |= FEAT_RADAR;
+	if(CVAR_GET_FLOAT("ntf_feature_flashgren"))      Features |= FEAT_FLASHGREN;
+	if(CVAR_GET_FLOAT("ntf_feature_noplayerscores")) Features |= FEAT_NOPLAYERSCORES;
+	if(CVAR_GET_FLOAT("ntf_feature_sgcamera"))       Features |= FEAT_SGCAMERA;
+	if(CVAR_GET_FLOAT("ntf_feature_laserrocket"))    Features |= FEAT_LASERROCKET;
+	if(CVAR_GET_FLOAT("ntf_feature_aquaspy"))        Features |= FEAT_AQUASPY;
+	if(CVAR_GET_FLOAT("ntf_feature_antimissile"))    Features |= FEAT_ANTIMISSILE;
+	if(CVAR_GET_FLOAT("ntf_feature_devmode"))        Features |= FEAT_DEVMODE;
+	if(CVAR_GET_FLOAT("ntf_feature_multigun"))       Features |= FEAT_MULTIGUN;
+	if(CVAR_GET_FLOAT("ntf_feature_location"))       Features |= FEAT_LOCATION;
+	if(CVAR_GET_FLOAT("ntf_feature_meddisp"))        Features |= FEAT_MEDDISP;
+	if(CVAR_GET_FLOAT("ntf_feature_airstrike"))      Features |= FEAT_AIRSTRIKE;
+	if(CVAR_GET_FLOAT("ntf_feature_share_spy"))      Features |= FEAT_SHARE_SPY;
+	if(CVAR_GET_FLOAT("ntf_feature_share_hwguy"))    Features |= FEAT_SHARE_HWGUY;
+	if(CVAR_GET_FLOAT("ntf_feature_funkytrails"))    Features |= FEAT_FUNKYTRAILS;
+	if(CVAR_GET_FLOAT("ntf_feature_exclusive"))      Features |= FEAT_EXCLUSIVE;
+	if(CVAR_GET_FLOAT("ntf_feature_landmine"))       Features |= FEAT_LANDMINE;
+	if(CVAR_GET_FLOAT("ntf_feature_antigren"))       Features |= FEAT_ANTIGREN;
+	if(CVAR_GET_FLOAT("ntf_feature_undisguise"))     Features |= FEAT_UNDISGUISE;
+	if(CVAR_GET_FLOAT("ntf_feature_sensormines"))    Features |= FEAT_SENSORMINES;
+	if(CVAR_GET_FLOAT("ntf_feature_jetpack"))        Features |= FEAT_JETPACK;
+	if(CVAR_GET_FLOAT("ntf_feature_teledisk"))       Features |= FEAT_TELEDISK;
+	if(CVAR_GET_FLOAT("ntf_feature_freezethrower"))  Features |= FEAT_FREEZETHROWER;
+	if(CVAR_GET_FLOAT("ntf_feature_statusbar"))      Features |= FEAT_STATUSBAR;
+	if(CVAR_GET_FLOAT("ntf_feature_shadowring"))     Features |= FEAT_SHADOWRING;
+	if(CVAR_GET_FLOAT("ntf_feature_admin"))          Features |= FEAT_ADMIN;
+
+	Features2 = 0;
+	if(CVAR_GET_FLOAT("ntf_feature_samlauncher"))    Features2 |= FEAT2_SAMLAUNCHER;
+	if(CVAR_GET_FLOAT("ntf_feature_hoverboard"))     Features2 |= FEAT2_HOVERBOARD;
+	if(CVAR_GET_FLOAT("ntf_feature_mortar"))         Features2 |= FEAT2_MORTAR;
+	if(CVAR_GET_FLOAT("ntf_feature_admintools"))     Features2 |= FEAT2_ADMINTOOLS;
+	if(CVAR_GET_FLOAT("ntf_feature_snarks"))         Features2 |= FEAT2_SNARKS;
+	if(CVAR_GET_FLOAT("ntf_feature_saberdisc"))      Features2 |= FEAT2_SABERDISC;
+	if(CVAR_GET_FLOAT("ntf_feature_beamladder"))     Features2 |= FEAT2_BEAMLADDER;
+	if(CVAR_GET_FLOAT("ntf_feature_airpod"))         Features2 |= FEAT2_AIRPOD;
+	if(CVAR_GET_FLOAT("ntf_feature_tripmine"))       Features2 |= FEAT2_TRIPMINE;
+	if(CVAR_GET_FLOAT("ntf_feature_hudtarget"))      Features2 |= FEAT2_HUDTARGET;
+	if(CVAR_GET_FLOAT("ntf_feature_powerup"))        Features2 |= FEAT2_POWERUP;
+	if(CVAR_GET_FLOAT("ntf_feature_mappowerup"))     Features2 |= FEAT2_MAPPOWERUP;
+	if(CVAR_GET_FLOAT("ntf_feature_mapweapon"))      Features2 |= FEAT2_MAPWEAPON;
+}
+
+// NeoTFSetFeaturesAtMapChange @ 00086fe4 -- the map-change-only bits.
+// Called with the PREVIOUS masks: non-zero means carry the sticky bits over,
+// zero means sample the cvars fresh (i.e. this is a real map change).
+void NeoTFSetFeaturesAtMapChange(int iOldFeatures, int iOldFeatures2)
+{
+	if(iOldFeatures)
+	{
+		if(iOldFeatures & FEAT_CUSTOMMODELS) Features |= FEAT_CUSTOMMODELS;
+		if(iOldFeatures & FEAT_GLYPHS)       Features |= FEAT_GLYPHS;
+		if(iOldFeatures & FEAT_DISABLED)     Features |= FEAT_DISABLED;
+	}
+	else
+	{
+		if(CVAR_GET_FLOAT("ntf_feature_glyphs"))       Features |= FEAT_GLYPHS;
+		if(CVAR_GET_FLOAT("ntf_feature_custommodels")) Features |= FEAT_CUSTOMMODELS;
+		if(CVAR_GET_FLOAT("ntf_disabled"))             Features |= FEAT_DISABLED;
+	}
+
+	if(iOldFeatures2)
+	{
+		if(iOldFeatures2 & FEAT2_LLAMASOUNDS) Features2 |= FEAT2_LLAMASOUNDS;
+		if(iOldFeatures2 & FEAT2_DEVTEST)     Features2 |= FEAT2_DEVTEST;
+		if(iOldFeatures2 & FEAT2_TOGGLEMENU)  Features2 |= FEAT2_TOGGLEMENU;
+		if(iOldFeatures2 & FEAT2_TENTACLE)    Features2 |= FEAT2_TENTACLE;
+		if(iOldFeatures2 & FEAT2_BARNACLE)    Features2 |= FEAT2_BARNACLE;
+		if(iOldFeatures2 & FEAT2_XENTREE)     Features2 |= FEAT2_XENTREE;
+	}
+	else
+	{
+		if(CVAR_GET_FLOAT("ntf_llamasounds"))        Features2 |= FEAT2_LLAMASOUNDS;
+		if(CVAR_GET_FLOAT("ntf_feature_devtest"))    Features2 |= FEAT2_DEVTEST;
+		if(CVAR_GET_FLOAT("ntf_feature_togglemenu")) Features2 |= FEAT2_TOGGLEMENU;
+		if(CVAR_GET_FLOAT("ntf_feature_tentacle"))   Features2 |= FEAT2_TENTACLE;
+		if(CVAR_GET_FLOAT("ntf_feature_barnacle"))   Features2 |= FEAT2_BARNACLE;
+		if(CVAR_GET_FLOAT("ntf_feature_xentree"))    Features2 |= FEAT2_XENTREE;
+	}
+}
+
+// Console wrappers @ 000896c4 / 00089c00 / 00089b38 / 00089de0 -- console form
+// of the stored-message commands (NULL player == server console).
+void NeoTFMsgConsole(void)       { NeoTFMsg(NULL); }
+void NeoTFDumpMsgConsole(void)   { NeoTFDumpMsg(NULL); }
+void NeoTFGetMsgConsole(void)    { NeoTFGetMsg(NULL); }
+void NeoTFDeleteMsgConsole(void) { NeoTFDeleteMsg(NULL, 0); }
+
+// NTF_SVReloadConfig @ 0007988c -- schedule the per-map ncf config exec.
+void NTF_SVReloadConfig(void)
+{
+	if((int)CVAR_GET_FLOAT("ntf_feature_loadconfig") <= 0)
+	{
+		UTIL_LogPrintf("[NEOTF] ERROR: Can't reload ncf config file, feature NOT enabled.\n");
+		UTIL_LogPrintf("[NEOTF] Set \"ntf_feature_loadconfig\" to \"1\" to enable.\n");
+		return;
+	}
+	g_flConfigReloadTime = gpGlobals->time + 2.0;
+	UTIL_LogPrintf("[NEOTF] Reloading ncf config file for this map in 2.0 seconds.\n");
+}
+
+// NTF_SVExecConfigFile @ 00079904 -- exec tfc/maps/neotf/<map>_ncf.cfg.
+// loadconfig==2 additionally creates the directory and the file if absent.
+void NTF_SVExecConfigFile(void)
+{
+	int iMode = (int)CVAR_GET_FLOAT("ntf_feature_loadconfig");
+	if(iMode <= 0)
+		return;
+
+	char s[256], dest[256], cmd[3840];
+	sprintf(s, "tfc/maps/neotf/%s_ncf.cfg", STRING(gpGlobals->mapname));
+
+	FILE *fp;
+	if(iMode == 1)
+	{
+		fp = fopen(s, "rt");
+	}
+	else
+	{
+		(*g_engfuncs.pfnGetGameDir)(dest);
+		strcat(dest, "/maps/neotf");
+		_mkdir(dest);   // <direct.h>
+		fp = fopen(s, "a+t");
+	}
+
+	if(!fp)
+	{
+		UTIL_LogPrintf("[NEOTF] Unable to open %s.\n", s);
+		UTIL_LogPrintf("[NEOTF] Set \"ntf_feature_loadconfig\" to \"2\" to\n");
+		UTIL_LogPrintf("[NEOTF] auto-generate config files for each map.\n");
+		return;
+	}
+
+	// One token is enough to call the file non-blank.
+	int iTokens = 0;
+	if(fscanf(fp, "%s", dest) != -1)
+		iTokens = 1;
+
+	if(iTokens)
+	{
+		snprintf(cmd, 0x12B, "exec /maps/neotf/%s_ncf.cfg\n", STRING(gpGlobals->mapname));
+		SERVER_COMMAND(cmd);
+		UTIL_LogPrintf("[NEOTF] Executing config file: \"%s\".\n", s);
+	}
+	else
+	{
+		UTIL_LogPrintf("[NEOTF] Skipping blank config file: \"%s\".\n", s);
+	}
+	fclose(fp);
+}
+
+// NTF_GetBodyQueueHead @ 0012e60c -- first valid "bodyque" edict, else NULL.
+edict_t *NTF_GetBodyQueueHead(void)
+{
+	CBaseEntity *pFind = NULL;
+	edict_t *pHead = NULL;
+	do
+	{
+		pFind = UTIL_FindEntityByClassname(pFind, "bodyque");
+		if(!pFind) break;
+		edict_t *pE = pFind->pev->pContainingEntity;
+		if(!pE || !OFFSET(pE)) break;
+		pHead = pE;
+	}
+	while(!pHead);
+	return pHead;
+}
+
+// NTF_BodyQueueFix @ 0012e67c -- clear FL_FLY/FL_CONVEYOR/FL_CLIENT bits the
+// engine leaves on bodyque entities. Returns how many were fixed.
+int NTF_BodyQueueFix(void)
+{
+	CBaseEntity *pFind = NULL;
+	int iFixed = 0;
+	while(1)
+	{
+		pFind = UTIL_FindEntityByClassname(pFind, "bodyque");
+		if(!pFind) break;
+		edict_t *pE = pFind->pev->pContainingEntity;
+		if(!pE || !OFFSET(pE)) break;
+
+		int flags = pFind->pev->flags;
+		int bad = 0;
+		if(flags & 1) bad  = 1;
+		if(flags & 4) bad |= 4;
+		if(flags & 8) bad |= 8;
+		if(bad)
+		{
+			pFind->pev->flags = flags & ~bad;
+			char s[128];
+			sprintf(s, "Bodyque index %d: Clearing bits: %d.\n", ENTINDEX(pE), bad);
+			UTIL_LogPrintf(s);
+			++iFixed;
+		}
+	}
+	return iFixed;
+}
+
+// NTF_HudHelpMsgAll @ 00118e50 -- rotating help hint to every classed player
+// who has not set the "nohudhelp" player var.
+void NTF_HudHelpMsgAll(const char *pszText, int iChannel)
+{
+	hudtextparms_t tp;
+	memset(&tp, 0, sizeof(tp));
+	tp.x = 0.050000001f;
+	tp.y = 0.15000001f;
+	tp.effect = 1;
+	tp.r1 = 0;   tp.g1 = 255; tp.b1 = 0;   tp.a1 = 50;
+	tp.r2 = 255; tp.g2 = 255; tp.b2 = 255; tp.a2 = 50;
+	tp.fadeinTime  = 0.15000001f;
+	tp.fadeoutTime = 0.15000001f;
+	tp.holdTime    = 4.0;
+	tp.fxTime      = 0;
+	tp.channel     = iChannel;
+
+	for(int i = 1; i <= gpGlobals->maxClients; ++i)
+	{
+		edict_t *pClient = INDEXENT(i);
+		if(!pClient) continue;
+		if(!pClient->v.netname || !pClient->v.team || !pClient->v.playerclass) continue;
+		if(NeoTFIsPlayerBot(pClient)) continue;
+		if(PlayerVar[ENTINDEX(pClient) - 1].nohudhelp > 0) continue;
+
+		NTF_PrintConEntity(pClient, (char *)pszText);
+		CBaseEntity *pEnt = (CBaseEntity *)GET_PRIVATE(pClient);
+		if(pEnt)
+			UTIL_HudMessage(pEnt, tp, pszText);
+	}
+}
+
+// NeoTFRegisterCvars @ 00085d94 -- all 125 cvars, in binary order.
+void NeoTFRegisterCvars(void)
+{
+	CVAR_REGISTER(&ntf_logengmsg);
+	CVAR_REGISTER(&ntf_feature_spychat);
+	CVAR_REGISTER(&ntf_feature_radar);
+	CVAR_REGISTER(&ntf_feature_glyphs);
+	CVAR_REGISTER(&ntf_feature_flashgren);
+	CVAR_REGISTER(&ntf_feature_noplayerscores);
+	CVAR_REGISTER(&ntf_feature_sgcamera);
+	CVAR_REGISTER(&ntf_feature_laserrocket);
+	CVAR_REGISTER(&ntf_feature_aquaspy);
+	CVAR_REGISTER(&ntf_feature_antimissile);
+	CVAR_REGISTER(&ntf_feature_devmode);
+	CVAR_REGISTER(&ntf_feature_multigun);
+	CVAR_REGISTER(&ntf_feature_flamegun);
+	CVAR_REGISTER(&ntf_feature_teslacoil);
+	CVAR_REGISTER(&ntf_feature_location);
+	CVAR_REGISTER(&ntf_feature_meddisp);
+	CVAR_REGISTER(&ntf_feature_airstrike);
+	CVAR_REGISTER(&ntf_feature_grenlaunch);
+	CVAR_REGISTER(&ntf_feature_rocklaunch);
+	CVAR_REGISTER(&ntf_feature_lrlaunch);
+	CVAR_REGISTER(&ntf_feature_share_spy);
+	CVAR_REGISTER(&ntf_feature_share_hwguy);
+	CVAR_REGISTER(&ntf_feature_funkytrails);
+	CVAR_REGISTER(&ntf_feature_exclusive);
+	CVAR_REGISTER(&ntf_feature_custommodels);
+	CVAR_REGISTER(&ntf_feature_landmine);
+	CVAR_REGISTER(&ntf_feature_antigren);
+	CVAR_REGISTER(&ntf_feature_crowbarmg);
+	CVAR_REGISTER(&ntf_flashgren_hurt_team);
+	CVAR_REGISTER(&ntf_feature_undisguise);
+	CVAR_REGISTER(&ntf_feature_sensormines);
+	CVAR_REGISTER(&ntf_auth_default);
+	CVAR_REGISTER(&ntf_max_remotes);
+	CVAR_REGISTER(&ntf_max_multiguns);
+	CVAR_REGISTER(&ntf_max_antimissile);
+	CVAR_REGISTER(&ntf_max_landmines);
+	CVAR_REGISTER(&ntf_max_sensormines);
+	CVAR_REGISTER(&ntf_airstrike_interval);
+	CVAR_REGISTER(&ntf_mg_armor);
+	CVAR_REGISTER(&ntf_landmine_armor);
+	CVAR_REGISTER(&ntf_cage_armor);
+	CVAR_REGISTER(&ntf_antigren_armor);
+	CVAR_REGISTER(&ntf_antimissile_armor);
+	CVAR_REGISTER(&ntf_sensormine_armor);
+	CVAR_REGISTER(&ntf_jetpack_armor);
+	CVAR_REGISTER(&ntf_flashgren_ammo);
+	CVAR_REGISTER(&ntf_ag_destroys_ng);
+	CVAR_REGISTER(&ntf_ag_destroys_missile);
+	CVAR_REGISTER(&ntf_ag_destroys_misc);
+	CVAR_REGISTER(&ntf_old_remotes);
+	CVAR_REGISTER(&ntf_apache_ammo);
+	CVAR_REGISTER(&ntf_feature_jetpack);
+	CVAR_REGISTER(&ntf_disable_nobuild);
+	CVAR_REGISTER(&ntf_feature_tripmine);
+	CVAR_REGISTER(&ntf_max_tripmines);
+	CVAR_REGISTER(&ntf_tripmine_armor);
+	CVAR_REGISTER(&ntf_capture_mg);
+	CVAR_REGISTER(&ntf_feature_admin);
+	CVAR_REGISTER(&ntf_version);
+	CVAR_REGISTER(&ntf_max_cages);
+	CVAR_REGISTER(&ntf_cage_recage);
+	CVAR_REGISTER(&ntf_cage_torture1);
+	CVAR_REGISTER(&ntf_cage_torture2);
+	CVAR_REGISTER(&ntf_cage_torture3);
+	CVAR_REGISTER(&ntf_cage_cmdkill);
+	CVAR_REGISTER(&ntf_feature_teledisk);
+	CVAR_REGISTER(&ntf_disk_malfunction);
+	CVAR_REGISTER(&ntf_disk_telefrag);
+	CVAR_REGISTER(&ntf_disk_charges);
+	CVAR_REGISTER(&ntf_feature_statusbar);
+	CVAR_REGISTER(&ntf_feature_freezethrower);
+	CVAR_REGISTER(&ntf_max_cryogen);
+	CVAR_REGISTER(&neotf);
+	CVAR_REGISTER(&ntf_feature_shadowring);
+	CVAR_REGISTER(&ntf_shadowring_time);
+	CVAR_REGISTER(&ntf_shadowring_noflag);
+	CVAR_REGISTER(&ntf_feature_bouncepad);
+	CVAR_REGISTER(&ntf_bouncepad_armor);
+	CVAR_REGISTER(&ntf_usebounce_armor);
+	CVAR_REGISTER(&ntf_feature_displacer);
+	CVAR_REGISTER(&ntf_feature_biocannon);
+	CVAR_REGISTER(&ntf_feature_samlauncher);
+	CVAR_REGISTER(&ntf_samlauncher_armor);
+	CVAR_REGISTER(&ntf_feature_hoverboard);
+	CVAR_REGISTER(&ntf_hoverboard_speed);
+	CVAR_REGISTER(&ntf_hoverboard_armor);
+	CVAR_REGISTER(&ntf_hoverboard_armordrain);
+	CVAR_REGISTER(&ntf_feature_mortar);
+	CVAR_REGISTER(&ntf_mortar_interval);
+	CVAR_REGISTER(&ntf_mortar_armor);
+	CVAR_REGISTER(&ntf_helptype);
+	CVAR_REGISTER(&ntf_llamasounds);
+	CVAR_REGISTER(&ntf_feature_togglemenu);
+	CVAR_REGISTER(&ntf_feature_hudtarget);
+	CVAR_REGISTER(&ntf_feature_admintools);
+	CVAR_REGISTER(&ntf_feature_snarks);
+	CVAR_REGISTER(&ntf_snark_armor);
+	CVAR_REGISTER(&ntf_max_snarks);
+	CVAR_REGISTER(&ntf_feature_saberdisc);
+	CVAR_REGISTER(&ntf_saberdisc_charge);
+	CVAR_REGISTER(&ntf_saberdisc_range);
+	CVAR_REGISTER(&ntf_feature_beamladder);
+	CVAR_REGISTER(&ntf_beamladder_autodisable);
+	CVAR_REGISTER(&ntf_beamladder_armor);
+	CVAR_REGISTER(&ntf_feature_voxtime);
+	CVAR_REGISTER(&ntf_vox_interval);
+	CVAR_REGISTER(&ntf_feature_airpod);
+	CVAR_REGISTER(&ntf_airpod_armor);
+	CVAR_REGISTER(&ntf_feature_powerup);
+	CVAR_REGISTER(&ntf_nailgren_fix);
+	CVAR_REGISTER(&ntf_hudtextpro_fix);
+	CVAR_REGISTER(&ntf_feature_flare);
+	CVAR_REGISTER(&ntf_feature_hlmp3);
+	CVAR_REGISTER(&ntf_feature_tentacle);
+	CVAR_REGISTER(&ntf_feature_barnacle);
+	CVAR_REGISTER(&ntf_feature_mappowerup);
+	CVAR_REGISTER(&ntf_feature_mapweapon);
+	CVAR_REGISTER(&ntf_feature_xentree);
+	CVAR_REGISTER(&ntf_feature_loadconfig);
+	CVAR_REGISTER(&ntf_hudhelp_interval);
+	CVAR_REGISTER(&ntf_test_value1);
+	CVAR_REGISTER(&ntf_test_value2);
+	CVAR_REGISTER(&ntf_test_value3);
+	CVAR_REGISTER(&ntf_feature_devtest);
+	CVAR_REGISTER(&ntf_disabled);	g_psv_gravity = CVAR_GET_POINTER("sv_gravity");
 }
