@@ -31,6 +31,11 @@ int   NTF_BodyQueueFix(void);
 void  NTF_HudHelpMsgAll(const char *pszText, int iChannel);
 void  NeoTFLoadHelp(void);
 void  NeoTFDisplayHelp(edict_t *pEntity, int iFile);
+void  NeoTFSetTeamName(char *pszName, unsigned int iTeam);
+void  NTF_InitPlayerWaypoints(void);
+void  NTF_InitPlayerWaypoints(edict_t *pEntity);
+void  NTF_InitPlayerVars(void);
+void  NTF_InitPlayerVars(edict_t *pEntity);
 float NTF_SetCvarLimits(const char *pszCvar, float flMin, float flMax);
 void  NeoTFAddDHelixTrailToEntity(edict_t *pEntity, Vector vecA, Vector vecB,
                                   Vector vecC, int iWidth, bool bFlag, float flLife);
@@ -2763,8 +2768,11 @@ bool NTF_ClassLock(edict_t *pEntity)
 	return false;
 }
 
-// ntfTeamNames @0x6CFA80 -- runtime-filled team-name buffer (.bss, 5 x 16 bytes).
-char ntfTeamNames[5][16];
+// ntfTeamNames @0x6CFA80 -- runtime-filled team-name buffer (.bss, 320 bytes =
+// 5 x 64). NeoTFSetTeamName strncpy's up to 64 bytes per team, so the stride is
+// 64, not 16 -- the earlier [5][16] undersized it.
+char ntfTeamNames[5][64];
+int  ntfDidSetTeam = 0;    // 0x14d6a8 -- how many team names set this map
 
 // NeoTFGetTeamName @ 0010e704 -- team 1..4 name, else the [0] slot.
 char *NeoTFGetTeamName(int iTeam)
@@ -5308,4 +5316,118 @@ void NeoTFRegisterCvars(void)
 	CVAR_REGISTER(&ntf_test_value3);
 	CVAR_REGISTER(&ntf_feature_devtest);
 	CVAR_REGISTER(&ntf_disabled);	g_psv_gravity = CVAR_GET_POINTER("sv_gravity");
+}
+
+// ===========================================================================
+// Per-map / per-player init leaves used by NeoTFDispatchSpawn and
+// NeoTFClientPutInServer, reversed from NeoTF_i486.so.
+// ===========================================================================
+
+// WayPoint @0x1bca40 -- 32 x 80 bytes: the player "last known location" table
+// (FoxBot-style). +0 vec3 origin, +12 name[64], +76 a trailing int.
+struct waypoint_t
+{
+	float x, y, z;
+	char  name[64];
+	int   flags;
+};
+waypoint_t WayPoint[32];
+
+// NeoTFSetTeamName @0010e5a4 -- team 0 seeds the defaults; teams 1..4 override
+// the display name unless it is one of the stock #Team_* localisation tokens.
+void NeoTFSetTeamName(char *pszName, unsigned int iTeam)
+{
+	if(iTeam > 4)
+	{
+		UTIL_LogPrintf("[NEOTF] Warning: Unknown Team ID %d (name '%s')\n", iTeam, pszName);
+		return;
+	}
+	if(iTeam == 0)
+	{
+		strcpy(ntfTeamNames[0], "SPECTATOR");
+		strcpy(ntfTeamNames[1], "Blue");
+		strcpy(ntfTeamNames[2], "Red");
+		strcpy(ntfTeamNames[3], "Yellow");
+		strcpy(ntfTeamNames[4], "Green");
+		ntfDidSetTeam = 0;
+		return;
+	}
+	if(ntfDidSetTeam <= 3)
+	{
+		if(strcmp(pszName, "#Team_Blue") && strcmp(pszName, "#Team_Red")
+		   && strcmp(pszName, "#Team_Yellow") && strcmp(pszName, "#Team_Green"))
+		{
+			strncpy(ntfTeamNames[iTeam], pszName, 64);
+			ntfTeamNames[iTeam][63] = 0;
+		}
+		if(Features & FEAT_DEVMODE)
+			UTIL_LogPrintf("[NEOTF] Team %d is '%s'\n", iTeam, pszName);
+		++ntfDidSetTeam;
+	}
+}
+
+// NTF_InitPlayerWaypoints @001171d4 -- reset all 32 waypoint slots to "unknown".
+void NTF_InitPlayerWaypoints(void)
+{
+	for(int i = 0; i < 32; ++i)
+	{
+		WayPoint[i].x = 9999.0;
+		WayPoint[i].y = 9999.0;
+		WayPoint[i].z = 9999.0;
+		strcpy(WayPoint[i].name, "unknown location");
+		WayPoint[i].flags = 0;
+	}
+}
+
+// NTF_InitPlayerWaypoints @00117244 -- one slot (by player index).
+void NTF_InitPlayerWaypoints(edict_t *pEntity)
+{
+	int slot = ENTINDEX(pEntity) - 1;
+	if(slot < 0 || slot > 31)
+	{
+		UTIL_LogPrintf(UTIL_VarArgs("DEBUG: INIT_WAYPOINT: Error locating Player index %d.\n", ENTINDEX(pEntity)));
+		return;
+	}
+	WayPoint[slot].x = 9999.0;
+	WayPoint[slot].y = 9999.0;
+	WayPoint[slot].z = 9999.0;
+	strcpy(WayPoint[slot].name, "unknown location");
+	WayPoint[slot].flags = 0;
+}
+
+// NTF_InitPlayerVars @0011731c -- reset all 32 PlayerVar records (medscandelay 2.0).
+void NTF_InitPlayerVars(void)
+{
+	for(int i = 0; i < 32; ++i)
+	{
+		PlayerVar[i].medscanoff   = 0;
+		PlayerVar[i].medscandelay = 2.0;
+		PlayerVar[i].radarmode    = 0;
+		PlayerVar[i].reserved1    = 0;
+		PlayerVar[i].reserved2    = 0;
+		PlayerVar[i].reserved3    = 0;
+		PlayerVar[i].hudprintfix  = 0;
+		PlayerVar[i].landminetype = 0;
+		PlayerVar[i].nohudhelp    = 0;
+	}
+}
+
+// NTF_InitPlayerVars @0011739c -- one slot (by player index).
+void NTF_InitPlayerVars(edict_t *pEntity)
+{
+	int slot = ENTINDEX(pEntity) - 1;
+	if(slot < 0 || slot > 31)
+	{
+		UTIL_LogPrintf(UTIL_VarArgs("DEBUG: INIT_PLAYERVARS: Error locating Player index %d.\n", ENTINDEX(pEntity)));
+		return;
+	}
+	PlayerVar[slot].medscanoff   = 0;
+	PlayerVar[slot].medscandelay = 2.0;
+	PlayerVar[slot].radarmode    = 0;
+	PlayerVar[slot].reserved1    = 0;
+	PlayerVar[slot].reserved2    = 0;
+	PlayerVar[slot].reserved3    = 0;
+	PlayerVar[slot].hudprintfix  = 0;
+	PlayerVar[slot].landminetype = 0;
+	PlayerVar[slot].nohudhelp    = 0;
 }
