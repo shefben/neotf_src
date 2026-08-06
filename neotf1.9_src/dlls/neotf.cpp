@@ -4349,3 +4349,46 @@ void NeoTFReload(void)
 	NeoTFLoadHelp();
 	NeoTFReadMsg();
 }
+
+// NTF_KillPlayer @ 000c5b74 -- kill a live, damageable, non-godmode player via a
+// hidden tf_gl_grenade whose dmg (health+10) finishes them off on the next touch.
+void NTF_KillPlayer(edict_t *pVictim, edict_t *pAttacker, const char *pszWeapon)
+{
+	if(!NeoTFIsPlayer(pVictim) || pVictim->v.health < 1.0
+	   || (pVictim->v.deadflag && !NeoTFIsFeignedSpy(pVictim)))
+		return;
+	if(NeoTFIsInvulnerable(pVictim))
+		return;
+	if(pVictim->v.flags & FL_GODMODE)
+		return;
+	if(pVictim->v.takedamage == 0)
+		return;
+
+	edict_t *pInflictor = pAttacker ? pAttacker : pVictim;
+	if(!pInflictor || !OFFSET(pInflictor) || pInflictor->free)
+		pInflictor = INDEXENT(0);
+	const char *pszDeath = pszWeapon ? pszWeapon : "worldspawn";
+
+	edict_t *pHurt = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
+	DispatchSpawn(pHurt);
+	pHurt->v.dmg = pVictim->v.health + 10.0;
+
+	float flViewOfs = 36.0;
+	if(pVictim->v.flags & FL_DUCKING)
+		flViewOfs = 0.0;
+	else if(NeoTFIsFeignedSpy(pVictim))
+		flViewOfs = -32.0;
+
+	if(pVictim->v.armorvalue > 0.0)
+		pVictim->v.armorvalue = 0.0;
+
+	pHurt->v.origin = Vector(pVictim->v.origin.x, pVictim->v.origin.y, pVictim->v.origin.z + flViewOfs);
+	pHurt->v.velocity = g_vecZero;
+	pVictim->v.velocity = g_vecZero;
+	pHurt->v.owner = pInflictor;
+	pHurt->v.effects |= EF_NODRAW;
+	pHurt->v.aiment = pVictim;
+	pHurt->v.movetype = 12;   // binary literal (non-standard MOVETYPE)
+	pHurt->v.nextthink = gpGlobals->time;
+	pHurt->v.classname = MAKE_STRING(pszDeath);
+}
