@@ -2718,3 +2718,64 @@ bool FVectorEq(const Vector &a, const Vector &b)
 	if(a.y != b.y) return false;
 	return a.z == b.z;
 }
+
+// NeoTFSendStatusValue @ 001123c0 -- push up to three status HUD values.
+void NeoTFSendStatusValue(edict_t *pEntity, int a, int b, int c)
+{
+	if(a) { MESSAGE_BEGIN(MSG_ONE, ntfMsgIdStatusVal, NULL, pEntity); WRITE_BYTE(5); WRITE_SHORT(a); MESSAGE_END(); }
+	if(b) { MESSAGE_BEGIN(MSG_ONE, ntfMsgIdStatusVal, NULL, pEntity); WRITE_BYTE(6); WRITE_SHORT(b); MESSAGE_END(); }
+	if(c) { MESSAGE_BEGIN(MSG_ONE, ntfMsgIdStatusVal, NULL, pEntity); WRITE_BYTE(7); WRITE_SHORT(c); MESSAGE_END(); }
+}
+
+// UTIL_ClientSpeak @ 0012dad8 -- make a live classed player speak a sentence.
+void UTIL_ClientSpeak(edict_t *pEntity, const char *pszSentence)
+{
+	if(!FStrEq(STRING(pEntity->v.classname), "player")) return;
+	if(!IsAlive(pEntity)) return;
+	if(pEntity->v.playerclass == 0) return;
+	static char szCmd[256];
+	sprintf(szCmd, "speak \"%s\"\n", pszSentence);
+	NeoTFExecClientCommand(pEntity, szCmd);
+}
+
+// NTF_PlayerMaxHeal @ 0011811c -- heal, capped at max_health.
+void NTF_PlayerMaxHeal(edict_t *pEntity, float flAmount)
+{
+	float amt = flAmount;
+	if(flAmount < 0.0)
+		amt = 0.0;
+	if(pEntity->v.max_health < flAmount + pEntity->v.health)
+		amt = pEntity->v.max_health - pEntity->v.health;
+	if(amt != 0.0)
+		pEntity->v.health = pEntity->v.health + amt;
+}
+
+// NTF_SetCvarLimits @ 00113ad4 -- clamp a cvar into [flMin, flMax] (-2.1e9 = no limit).
+float NTF_SetCvarLimits(const char *pszCvar, float flMin, float flMax)
+{
+	float flVal = CVAR_GET_FLOAT(pszCvar);
+	if(flMax > -2147483600.0 && flMax < flVal)
+	{
+		CVAR_SET_FLOAT(pszCvar, flMax);
+		flVal = flMax;
+	}
+	if(flMin > -2147483600.0 && flMin > flVal)
+	{
+		CVAR_SET_FLOAT(pszCvar, flMin);
+		return flMin;
+	}
+	return flVal;
+}
+
+// NTF_SetInputLimits @ 00113b60 -- clamp a value into [flMin, flMax].
+float NTF_SetInputLimits(float flValue, float flMin, float flMax)
+{
+	float v = flValue;
+	if(flMax > -2147483600.0 && flMax < flValue)
+		v = flMax;
+	if(flMin <= -2147483600.0)
+		return v;
+	if(v < flMin)
+		return flMin;
+	return v;
+}

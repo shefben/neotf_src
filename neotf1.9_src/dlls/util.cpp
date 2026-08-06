@@ -3231,3 +3231,54 @@ Vector VecBModelOrigin(edict_t *pEdict)
 {
 	return pEdict->v.absmin + pEdict->v.size * 0.5;
 }
+
+// ClientPrint @ 00129dd8 -- 3-arg TextMsg to one client (NeoTF form).
+void ClientPrint(edict_t *pEdict, int iDest, const char *pszMsg)
+{
+	if(!gmsgTextMsg)
+		gmsgTextMsg = REG_USER_MSG("TextMsg", -1);
+	MESSAGE_BEGIN(MSG_ONE, gmsgTextMsg, NULL, pEdict);
+		WRITE_BYTE(iDest);
+		WRITE_STRING(pszMsg);
+	MESSAGE_END();
+}
+
+// UTIL_HudPrintAll @ 00116f8c -- ClientPrint to every connected client.
+void UTIL_HudPrintAll(int iDest, const char *pszText, int iTeam, bool bUnused)
+{
+	if(iTeam <= 4 && (unsigned)(iDest - 1) <= 3)
+	{
+		for(int i = 1; i <= gpGlobals->maxClients; ++i)
+		{
+			edict_t *pClient = INDEXENT(i);
+			if(pClient && pClient->v.netname)
+				ClientPrint(pClient, iDest, pszText);
+		}
+	}
+}
+
+// UTIL_CeilingZ @ 0012dd68 -- trace straight up 4096u; ceiling hit Z or the cap.
+float UTIL_CeilingZ(const Vector &vecStart)
+{
+	Vector vecEnd = vecStart;
+	vecEnd.z += 4096.0;
+	TraceResult tr;
+	UTIL_TraceLine(vecStart, vecEnd, ignore_monsters, NULL, &tr);
+	return (tr.flFraction != 1.0) ? tr.vecEndPos.z : vecEnd.z;
+}
+
+// UTIL_FindEntityByString2 @ 00129c60 -- FIND_ENTITY_BY_STRING, NULL if invalid.
+edict_t *UTIL_FindEntityByString2(edict_t *pentStart, const char *pszField, const char *pszValue)
+{
+	edict_t *pFound = FIND_ENTITY_BY_STRING(pentStart, pszField, pszValue);
+	if(!pFound || !(*g_engfuncs.pfnEntOffsetOfPEntity)(pFound))
+		return NULL;
+	return pFound;
+}
+
+// NeoTFGetEntityHealthPercent @ 0010e730 -- building health scaled to a percent.
+float NeoTFGetEntityHealthPercent(float flHealth, int iMax)
+{
+	float v = (1000000.0 - flHealth) / (float)(-iMax) * -100.0;
+	return 100.0 - v;
+}
