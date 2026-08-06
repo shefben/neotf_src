@@ -3015,3 +3015,350 @@ void UTIL_ComputerGibs(const Vector &vecOrigin, float flSize, int iCount, float 
 		WRITE_BYTE(life);
 	MESSAGE_END();
 }
+
+// ===== leaf dependencies =====
+
+extern unsigned char PlayerList[];   // defined in ntf_svcmd.cpp (32 x 164 bytes)
+
+// NTF_GiveTFCWeapon @ 001169cc -- give a TFC weapon unless already owned.
+void NTF_GiveTFCWeapon(edict_t *pEntity, const char *pszWeapon)
+{
+	if(!NeoTFIsPlayer(pEntity)) return;
+	if(UTIL_FindEntityByOwner(pEntity, 0, (char *)pszWeapon)) return;
+	NeoTF_GiveNamedItem(pEntity, pszWeapon);
+}
+
+// UTIL_FVisibleWater @ 0012c67c -- can a1 see a2 given their waterlevels.
+bool UTIL_FVisibleWater(edict_t *a1, edict_t *a2)
+{
+	if(!a1 || !(*g_engfuncs.pfnEntOffsetOfPEntity)(a1) || a1->free) return false;
+	if(!a2 || !(*g_engfuncs.pfnEntOffsetOfPEntity)(a2) || a2->free) return false;
+	int v4 = a1->v.waterlevel, v5 = a2->v.waterlevel;
+	if(v4 == v5) return true;
+	if(v4 == 0) { if(v5 == 1 || v5 == 2) return true; if(v5 == 3) return false; }
+	if(v4 == 1) { if(v5 == 0 || v5 == 2) return true; if(v5 == 3) return false; }
+	if(v4 == 2) { if(v5 >= 2) { if(v5 == 3) return false; return v4 == 3 && v5 == 2; } return true; }
+	return v4 == 3 && v5 == 2;
+}
+
+// NTF_HasTimerInfection @ 00116db0 -- infection carried by a "timer" ent owned by this player.
+edict_t *NTF_HasTimerInfection(edict_t *pEntity)
+{
+	if(!NeoTFIsPlayer(pEntity)) return NULL;
+	edict_t *pResult = NULL;
+	CBaseEntity *pFind = NULL;
+	while((pFind = UTIL_FindEntityByClassname(pFind, "timer")) != NULL)
+	{
+		if(pFind->pev->owner == pEntity && pFind->pev->enemy)
+			pResult = pFind->pev->enemy;
+	}
+	return pResult;
+}
+
+// NTF_InitPlayerList @ 00118da8 -- clear the 32 player-list records.
+void NTF_InitPlayerList(void)
+{
+	for(int i = 0; i < 32; ++i)
+	{
+		unsigned char *pRec = &PlayerList[164 * i];
+		*(edict_t **)pRec = NULL;
+		pRec[4] = 0;
+		pRec[36] = 0;
+	}
+}
+
+// UTIL_MaxPlayerName @ 0012e778 -- 31-char netname. Binary returns a stack buffer
+// (dangling, consumed immediately by callers); static preserves that property.
+char *UTIL_MaxPlayerName(edict_t *pEntity)
+{
+	static char dest[32];
+	dest[0] = 0;
+	if(pEntity && (*g_engfuncs.pfnEntOffsetOfPEntity)(pEntity) && !pEntity->free
+	   && NeoTFIsPlayer(pEntity) && pEntity->v.netname
+	   && ENTINDEX(pEntity) > 0 && ENTINDEX(pEntity) <= gpGlobals->maxClients)
+	{
+		strncpy(dest, STRING(pEntity->v.netname), 31);
+		dest[31] = 0;
+	}
+	return dest;
+}
+
+// ===== callers unblocked above =====
+
+// NTF_GiveClassTFCWeapon @ 00116a1c -- give the TFC loadout for the player class.
+void NTF_GiveClassTFCWeapon(edict_t *pEntity)
+{
+	if(!NeoTFIsPlayer(pEntity)) return;
+	switch(pEntity->v.playerclass)
+	{
+	case 1:
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_axe");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_ng");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_shotgun");
+		NeoTFExecClientCommand(pEntity, "tf_weapon_axe;");
+		break;
+	case 2:
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_axe");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_sniperrifle");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_autorifle");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_ng");
+		NeoTFExecClientCommand(pEntity, "tf_weapon_axe;");
+		break;
+	case 3:
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_axe");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_rpg");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_shotgun");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_supershotgun");
+		NeoTFExecClientCommand(pEntity, "tf_weapon_axe;");
+		break;
+	case 4:
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_axe");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_gl");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_pl");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_shotgun");
+		NeoTFExecClientCommand(pEntity, "tf_weapon_axe;");
+		break;
+	case 5:
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_medikit");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_supershotgun");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_superng");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_shotgun");
+		NeoTFExecClientCommand(pEntity, "tf_weapon_shotgun");
+		break;
+	case 6:
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_axe");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_ac");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_supershotgun");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_shotgun");
+		NeoTFExecClientCommand(pEntity, "tf_weapon_axe;");
+		break;
+	case 7:
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_axe");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_flamethrower");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_ic");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_shotgun");
+		NeoTFExecClientCommand(pEntity, "tf_weapon_axe;");
+		break;
+	case 8:
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_knife");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_tranq");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_supershotgun");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_ng");
+		NeoTFExecClientCommand(pEntity, "tf_weapon_ng");
+		break;
+	case 9:
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_spanner");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_supershotgun");
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_railgun");
+		NeoTFExecClientCommand(pEntity, "tf_weapon_spanner;");
+		break;
+	case 11:
+		NTF_GiveTFCWeapon(pEntity, "tf_weapon_axe");
+		NeoTFExecClientCommand(pEntity, "tf_weapon_axe;");
+		break;
+	default:
+		break;
+	}
+}
+
+// NTF_IsInfected @ 00116e10 -- player carries a biocannon timer infection (enemy IFF).
+bool NTF_IsInfected(edict_t *pEntity)
+{
+	if(!NeoTFIsPlayer(pEntity)) return false;
+	edict_t *pInf = NTF_HasTimerInfection(pEntity);
+	if(pInf && NeoTFGetIFF(pEntity, pInf) != 3) return false;
+	return pInf != NULL;
+}
+
+// NTF_FillPlayerList @ 00118c84 -- snapshot connected players into PlayerList.
+void NTF_FillPlayerList(void)
+{
+	NTF_InitPlayerList();
+	for(int i = 1; i <= gpGlobals->maxClients; ++i)
+	{
+		edict_t *pClient = INDEXENT(i);
+		if(!pClient || !(*g_engfuncs.pfnEntOffsetOfPEntity)(pClient)) continue;
+		if(pClient->free || !NeoTFIsPlayer(pClient) || !pClient->v.netname) continue;
+		int idx = 164 * (ENTINDEX(pClient) - 1);
+		*(edict_t **)&PlayerList[idx] = pClient;
+		strcpy((char *)&PlayerList[idx + 4], UTIL_MaxPlayerName(pClient));
+		if(NeoTFIsPlayerBot(pClient))
+			strncpy((char *)&PlayerList[idx + 36], "UNKNOWN", 127);
+		else
+			strncpy((char *)&PlayerList[idx + 36], (*g_engfuncs.pfnGetPlayerAuthId)(pClient), 127);
+	}
+}
+
+// GetClosestEnemy @ 00113210 -- nearest visible in-cone enemy player within range.
+CBaseEntity *GetClosestEnemy(CBaseEntity *pLooker, const Vector &vecOrigin, float flRange, float flCone, bool bWater)
+{
+	edict_t *pLookerEdict = pLooker->pev->pContainingEntity;
+	if(!pLookerEdict) return NULL;
+	CBaseEntity *pBest = NULL;
+	int flBest = 8192;
+	CBaseEntity *pFind = NULL;
+	while((pFind = UTIL_FindEntityByClassname(pFind, "player")) != NULL)
+	{
+		if(FStrEq(STRING(pLookerEdict->v.classname), "player"))
+			UTIL_MakeVectors(pLookerEdict->v.v_angle);
+		else
+			UTIL_MakeVectors(pLookerEdict->v.angles);
+		edict_t *pTarget = pFind->pev->pContainingEntity;
+		TraceResult tr;
+		UTIL_TraceLine(vecOrigin, pFind->pev->origin, dont_ignore_monsters, pLookerEdict, &tr);
+		int iff = NeoTFGetIFF(pLookerEdict, pTarget);
+		bool waterOK = bWater ? UTIL_FVisibleWater(pTarget, pLookerEdict) : true;
+		bool candidate = false;
+		if(tr.pHit == pTarget)
+		{
+			int dist = (int)(pFind->pev->origin - vecOrigin).Length();
+			if(flBest > dist && FVisible(vecOrigin, pTarget) && FInViewCone2(pTarget, pLookerEdict, flCone)
+			   && pLookerEdict->v.team != pTarget->v.team && !NeoTFHasInvisPowerUp(pTarget)
+			   && !UTIL_IsDisguisedSpy(pTarget, pLookerEdict->v.team) && !pTarget->v.deadflag && waterOK)
+				candidate = (iff == 3);
+		}
+		if(candidate)
+		{
+			flBest = (int)(pFind->pev->origin - vecOrigin).Length();
+			pBest = pFind;
+		}
+	}
+	if(pBest && (float)flBest < flRange)
+		return pBest;
+	return NULL;
+}
+
+// GetClosestPlayer @ 001136c4 -- nearest visible in-cone player within range (any team).
+CBaseEntity *GetClosestPlayer(CBaseEntity *pLooker, const Vector &vecOrigin, float flRange, float flCone, bool bWater)
+{
+	edict_t *pLookerEdict = pLooker->pev->pContainingEntity;
+	if(!pLookerEdict) return NULL;
+	CBaseEntity *pBest = NULL;
+	int flBest = 8192;
+	CBaseEntity *pFind = NULL;
+	while((pFind = UTIL_FindEntityByClassname(pFind, "player")) != NULL)
+	{
+		if(FStrEq(STRING(pLookerEdict->v.classname), "player"))
+			UTIL_MakeVectors(pLookerEdict->v.v_angle);
+		else
+			UTIL_MakeVectors(pLookerEdict->v.angles);
+		edict_t *pTarget = pFind->pev->pContainingEntity;
+		TraceResult tr;
+		UTIL_TraceLine(vecOrigin, pFind->pev->origin, dont_ignore_monsters, pLookerEdict, &tr);
+		bool waterOK = bWater ? UTIL_FVisibleWater(pTarget, pLookerEdict) : true;
+		bool candidate = false;
+		if(tr.pHit == pTarget)
+		{
+			int dist = (int)(pFind->pev->origin - vecOrigin).Length();
+			if(flBest > dist && FVisible(vecOrigin, pTarget) && FInViewCone2(pTarget, pLookerEdict, flCone)
+			   && !pTarget->v.deadflag)
+				candidate = waterOK;
+		}
+		if(candidate)
+		{
+			flBest = (int)(pFind->pev->origin - vecOrigin).Length();
+			pBest = pFind;
+		}
+	}
+	if(pBest && (float)flBest < flRange)
+		return pBest;
+	return NULL;
+}
+
+// GetClosestFriendly @ 00113480 -- nearest visible in-cone friendly (IFF 1, or 2 if bAllies).
+CBaseEntity *GetClosestFriendly(CBaseEntity *pLooker, const Vector &vecOrigin, float flRange, float flCone, bool bWater, bool bAllies)
+{
+	edict_t *pLookerEdict = pLooker->pev->pContainingEntity;
+	if(!pLookerEdict) return NULL;
+	CBaseEntity *pBest = NULL;
+	int flBest = 8192;
+	CBaseEntity *pFind = NULL;
+	while((pFind = UTIL_FindEntityByClassname(pFind, "player")) != NULL)
+	{
+		if(FStrEq(STRING(pLookerEdict->v.classname), "player"))
+			UTIL_MakeVectors(pLookerEdict->v.v_angle);
+		else
+			UTIL_MakeVectors(pLookerEdict->v.angles);
+		edict_t *pTarget = pFind->pev->pContainingEntity;
+		TraceResult tr;
+		UTIL_TraceLine(vecOrigin, pFind->pev->origin, dont_ignore_monsters, pLookerEdict, &tr);
+		bool waterOK = bWater ? UTIL_FVisibleWater(pTarget, pLookerEdict) : true;
+		bool candidate = false;
+		if(tr.pHit == pTarget)
+		{
+			int dist = (int)(pFind->pev->origin - vecOrigin).Length();
+			if(flBest > dist && FVisible(vecOrigin, pTarget) && FInViewCone2(pTarget, pLookerEdict, flCone)
+			   && !pTarget->v.deadflag && waterOK
+			   && (NeoTFGetIFF(pLookerEdict, pTarget) == 1
+			       || (NeoTFGetIFF(pLookerEdict, pTarget) == 2 && bAllies)))
+				candidate = true;
+		}
+		if(candidate)
+		{
+			flBest = (int)(pFind->pev->origin - vecOrigin).Length();
+			pBest = pFind;
+		}
+	}
+	if(pBest && (float)flBest < flRange)
+		return pBest;
+	return NULL;
+}
+
+// NTF_DmgTFCBuilding @ 000c61f4 -- damage a TFC building via a temporary trigger_hurt.
+void NTF_DmgTFCBuilding(edict_t *pEntity, float flDamage, int bGibs)
+{
+	if(!pEntity || !(*g_engfuncs.pfnEntOffsetOfPEntity)(pEntity) || pEntity->free)
+		return;
+	const char *cn = STRING(pEntity->v.classname);
+	if(!FStrEq(cn,"building_sentrygun") && !FStrEq(cn,"building_sentrygun_base")
+	   && !FStrEq(cn,"building_dispenser") && !FStrEq(cn,"building_teleporter"))
+		return;
+
+	edict_t *pTarget = NULL;
+	float flHealth = 0.0;
+	switch(GetTFCBuildingType(pEntity))
+	{
+	case 1: case 3: case 4:
+		pTarget = pEntity;
+		flHealth = pEntity->v.health;
+		break;
+	case 2:
+		pTarget = UTIL_GetSentryGunFromBase(pEntity);
+		if(pTarget) flHealth = pEntity->v.health;
+		break;
+	default:
+		break;
+	}
+
+	float flCap = 5.0;
+	if(flHealth > 5.0) flCap = flHealth;
+	if(!pTarget) return;
+
+	if(flDamage < flCap)
+	{
+		pTarget->v.health -= flDamage;
+	}
+	else
+	{
+		Vector vecOrigin = VecBModelOrigin(pTarget);
+		edict_t *pHurt = CREATE_NAMED_ENTITY(MAKE_STRING("trigger_hurt"));
+		pHurt->v.dmg = flCap;
+		pHurt->v.origin = vecOrigin;
+		UTIL_SetOrigin(&pHurt->v, pHurt->v.origin);
+		UTIL_SetSize(&pHurt->v, Vector(-2,-2,-1), Vector(2,2,1));
+		pHurt->v.spawnflags |= (1<<30);
+		NeoTFSetEntKeyValue(pHurt, "deathtype", "worldspawn");
+		DispatchSpawn(pHurt);
+		UTIL_SetOrigin(&pHurt->v, pHurt->v.origin);
+		UTIL_SetSize(&pHurt->v, Vector(2,2,1), Vector(-2,-2,-1));
+		DispatchTouch(pHurt, pTarget);
+		DispatchUse(pHurt, pTarget);
+		pHurt->v.flags |= FL_KILLME;
+	}
+
+	if(bGibs)
+	{
+		Vector vecOrigin = VecBModelOrigin(pTarget);
+		UTIL_ComputerGibs(vecOrigin, 352.0, 3, 10.0);
+	}
+}
