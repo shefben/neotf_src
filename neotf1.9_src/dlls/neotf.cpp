@@ -3362,3 +3362,113 @@ void NTF_DmgTFCBuilding(edict_t *pEntity, float flDamage, int bGibs)
 		UTIL_ComputerGibs(vecOrigin, 352.0, 3, 10.0);
 	}
 }
+
+// ComW @ 000b0eec -- command word equals argv(0). (Global; ntf_admin.cpp has its own static.)
+bool ComW(const char *s1)
+{
+	return strcmp(s1, CMD_ARGV(0)) == 0;
+}
+
+// NTF_GetPlayerAuthID / NTF_GetPlayerAuthId @ (helper) -- engine auth id string.
+const char *NTF_GetPlayerAuthId(edict_t *pEntity)
+{
+	return (*g_engfuncs.pfnGetPlayerAuthId)(pEntity);
+}
+
+const char *NTF_GetPlayerAuthID(edict_t *pEntity)
+{
+	return NTF_GetPlayerAuthId(pEntity);
+}
+
+// UTIL_WeaponStrip @ 00116900 -- spawn a player_weaponstrip that use-strips the player.
+bool UTIL_WeaponStrip(edict_t *pEntity)
+{
+	if(!UTIL_IsValidEntity(pEntity) || !NeoTFIsPlayer(pEntity))
+		return false;
+	edict_t *pStrip = CREATE_NAMED_ENTITY(MAKE_STRING("player_weaponstrip"));
+	pStrip->v.origin = pEntity->v.origin;
+	UTIL_SetSize(&pStrip->v, pEntity->v.mins, pEntity->v.maxs);
+	pStrip->v.spawnflags |= (1<<30);
+	DispatchSpawn(pStrip);
+	DispatchUse(pStrip, pEntity);
+	pStrip->v.flags |= FL_KILLME;
+	return true;
+}
+
+// NeoTFKillThisPlayer @ 000c5914 -- trigger_hurt kill with a themed deathtype by iType.
+void NeoTFKillThisPlayer(edict_t *pEntity, int iType)
+{
+	if(!NeoTFIsPlayer(pEntity)) return;
+	if(!IsAlive(pEntity)) return;
+	edict_t *pHurt = CREATE_NAMED_ENTITY(MAKE_STRING("trigger_hurt"));
+	pHurt->v.dmg = 500.0;
+	pHurt->v.origin = Vector(8000.0, 8000.0, (float)RANDOM_LONG(8000, 9999));
+	pHurt->v.spawnflags |= (1<<30);
+	char dest[128];
+	dest[0] = 0;
+	switch(iType)
+	{
+	case 0:   strncpy(dest, "pissing_off_admin", 127); break;
+	case 1:   strncpy(dest, "suicide_by_stupidity", 127); break;
+	case 2:   strncpy(dest, "explosive_diarrhea", 127); break;
+	case 3:   strncpy(dest, "ruptured_hemorrhoid", 127); break;
+	case 4:   strncpy(dest, "chronic_masturbation", 127); break;
+	case 5:   strncpy(dest, "autoerotic_asphyxiation", 127); break;
+	case 6:   strncpy(dest, "neotf", 127); break;
+	case 7:   strncpy(dest, "ntf_llamacage_parole", 127); break;
+	case 8:   strncpy(dest, "building_teleporter", 127); break;
+	case 9:   strncpy(dest, "ntf_barnacle", 127); break;
+	case 10:  strncpy(dest, "ntf_tentacle", 127); break;
+	case 11:  strncpy(dest, "ntf_tank", 127); break;
+	case 12:  strncpy(dest, "ntf_forcetouch_mg", 127); break;
+	case 187: strncpy(dest, "worldspawn", 127); break;
+	default:  strncpy(dest, "teledeath", 127); break;
+	}
+	NeoTFSetEntKeyValue(pHurt, "deathtype", dest);
+	DispatchSpawn(pHurt);
+	DispatchTouch(pHurt, pEntity);
+	pHurt->v.flags |= FL_KILLME;
+}
+
+// UTIL_IsInRespawn @ 0012c9a4 -- in a nobuild area with a visible nearby turret.
+bool UTIL_IsInRespawn(edict_t *pEntity, int iMaxDist)
+{
+	if(iMaxDist <= 0) iMaxDist = 1;
+	bool bNoBuild = false, bTurret = false, bVisible = false;
+	Vector vecOrigin = pEntity->v.origin;
+
+	CBaseEntity *pFind = NULL;
+	while((pFind = UTIL_FindEntityInSphere(pFind, vecOrigin, 1.0)) != NULL)
+	{
+		const char *cn = STRING(pFind->pev->classname);
+		if(FStrEq(cn, "func_nobuild") || FStrEq(cn, "func_nogrenades"))
+			bNoBuild = true;
+	}
+
+	CBaseEntity *pNearest = NULL;
+	int iDist = 8192;
+	pFind = NULL;
+	while((pFind = UTIL_FindEntityInSphere(pFind, vecOrigin, (float)iDist)) != NULL)
+	{
+		const char *cn = STRING(pFind->pev->classname);
+		if(FStrEq(cn, "monster_turret") || FStrEq(cn, "monster_sentry") || FStrEq(cn, "monster_miniturret"))
+		{
+			iDist = (int)(pFind->pev->origin - vecOrigin).Length();
+			pNearest = pFind;
+			bTurret = true;
+		}
+	}
+
+	if(pNearest && iDist <= iMaxDist && FVisible(vecOrigin, pNearest->pev->pContainingEntity))
+		bVisible = true;
+
+	if(bTurret)
+	{
+		if(!bNoBuild || !bVisible) return false;
+	}
+	else if(!bNoBuild)
+	{
+		return false;
+	}
+	return true;
+}
