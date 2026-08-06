@@ -38,6 +38,7 @@ void  NTF_InitPlayerVars(void);
 void  NTF_InitPlayerVars(edict_t *pEntity);
 void  NTF_InitPlayerList(void);
 void  NTF_InitAnimVars(edict_t *pEntity);
+void  NeoTFKillSkullTrail(edict_t *pEntity);
 void  NeoTFPrecacheModels(void);
 void  NeoTFPrecacheSounds(void);
 extern char g_szMapWad[1024];
@@ -278,7 +279,7 @@ int NeoTFPlayerPreThink(edict_t *pEntity)
 
 	if(pEntity->v.deadflag)
     {
-    	if(EntInfo[ENTINDEX(pEntity)].SGCamOn)
+    	if(EntInfo[ENTINDEX(pEntity)].SGCamFlags)
         {
         	NeoTFDeactivateRemoteCamera(pEntity);
         }
@@ -316,7 +317,7 @@ int NeoTFPlayerPreThink(edict_t *pEntity)
 	    EntTimes[ENTINDEX(pEntity)].EventTime = 0;
 
 	    EntBool[ENTINDEX(pEntity)].DoneRespawnReset = 0;
-        EntInfo[ENTINDEX(pEntity)].SGCamOn = 0;
+        EntInfo[ENTINDEX(pEntity)].SGCamFlags = 0;
         EntInfo[ENTINDEX(pEntity)].AquaJetOn = 0;
     }
 
@@ -406,26 +407,59 @@ int NeoTFPlayerPreThink(edict_t *pEntity)
 	return 0;
 }
 
+// NeoTFPlayerPostThink @ 000f068c -- the once-per-life respawn reset. Runs on
+// the first post-think after a player is alive again and latches
+// EntInfo.DoneRespawnReset so it cannot run twice per life.
 int NeoTFPlayerPostThink(edict_t *pEntity)
 {
-	if(!pEntity->v.deadflag)
-    {
-    	if(!EntBool[ENTINDEX(pEntity)].DoneRespawnReset)
-	    {
-        	if(Features & FEAT_FLASHGREN)
-            {
-			    EntInfo[ENTINDEX(pEntity)].UsedFlashGren = 0;
-                EntInfo[ENTINDEX(pEntity)].UsedLaserRocket = 0;
-				MESSAGE_BEGIN(MSG_ONE, 72, NULL, pEntity);
-					WRITE_BYTE(1);
-					WRITE_BYTE(FLASHGREN_AMMO - EntInfo[ENTINDEX(pEntity)].UsedFlashGren);
-				MESSAGE_END();
-            }
+	int idx = ENTINDEX(pEntity);
 
-	        EntBool[ENTINDEX(pEntity)].DoneRespawnReset = 1;
-        }
-    }
+	if(FStrEq(STRING(pEntity->v.netname), "")) return 0;
+	if(pEntity->free) return 0;
+	if(!FStrEq(STRING(pEntity->v.classname), "player")) return 0;
+	if(Features & FEAT_DISABLED) return 0;
+	if(pEntity->v.deadflag) return 0;
+	if(EntInfo[idx].DoneRespawnReset) return 0;
 
+	// Per-life counters (EntInfo).
+	EntInfo[idx].SelectedSG        = 0;
+	EntInfo[idx].UsedFlashGren     = 0;
+	EntInfo[idx].UsedLaserRocket   = 0;
+	EntInfo[idx].SGCamFlags        = 0;
+	EntInfo[idx].UsedRemotes       = 0;
+	EntInfo[idx].RemoteAmmo        = 0;
+	EntInfo[idx].UsedTeleDisks     = 0;
+	EntInfo[idx].UsedTeleCharges   = 0;
+	EntInfo[idx].UsedFreezeThrower = 0;
+	EntInfo[idx].SavedMaxspeed     = 0;
+	EntInfo[idx].MortarMarker      = 0;
+
+	// Per-life counters (EntInfo2).
+	EntInfo2[idx].CurWeapon      = 0;
+	EntInfo2[idx].unk_12         = 0;
+	EntInfo2[idx].UsedShadowRing = 0;
+	EntInfo2[idx].SamLevel       = 0;
+	EntInfo2[idx].UsedSnarks     = 0;
+	EntInfo2[idx].UsedSaberDisc  = 0;
+
+	if(Features & FEAT_EXCLUSIVE)
+		SET_VIEW(pEntity, pEntity);
+
+	if(Features & FEAT_FREEZETHROWER)
+	{
+		// The binary passes edict+124 == pvPrivateData, i.e. the CBaseEntity.
+		CBaseEntity *pCEnt = (CBaseEntity *)GET_PRIVATE(pEntity);
+		if(pCEnt)
+			UTIL_ScreenFade(pCEnt, Vector(0, 0, 255), 1.0, 2.0, 0, 0);
+	}
+
+	if((int)CVAR_GET_FLOAT("ntf_feature_biocannon"))
+		NeoTFKillSkullTrail(pEntity);
+
+	if(Features & FEAT_FLASHGREN)
+		EntBool[idx].HoverBoardOn = 0;
+
+	EntInfo[idx].DoneRespawnReset = 1;
 	return 0;
 }
 
@@ -949,8 +983,9 @@ int NeoTFClientPutInServer(edict_t *pEntity)
     EntInfo[ENTINDEX(pEntity)].FlashGrenPrimed = 0;
     EntBool[ENTINDEX(pEntity)].DoneRespawnReset = 0;
     EntInfo[ENTINDEX(pEntity)].SelectedSG = NULL;
-    EntInfo[ENTINDEX(pEntity)].SGCamOn = 0;
+    EntInfo[ENTINDEX(pEntity)].SGCamFlags = 0;
     EntInfo[ENTINDEX(pEntity)].AquaJetOn = 0;
+    EntInfo[ENTINDEX(pEntity)].DoneRespawnReset = 0;
 
     // Per-slot text records: [0..63] player IP (set in NeoTFClientConnect),
     // [64]/[96] the two name scratch fields, [128] the status-bar text.
@@ -990,8 +1025,9 @@ int NeoTFDispatchSpawn(edict_t *pEntity)
     EntInfo[ENTINDEX(pEntity)].FlashGrenPrimed = 0;
     EntBool[ENTINDEX(pEntity)].DoneRespawnReset = 0;
     EntInfo[ENTINDEX(pEntity)].SelectedSG = NULL;
-    EntInfo[ENTINDEX(pEntity)].SGCamOn = 0;
+    EntInfo[ENTINDEX(pEntity)].SGCamFlags = 0;
     EntInfo[ENTINDEX(pEntity)].AquaJetOn = 0;
+    EntInfo[ENTINDEX(pEntity)].DoneRespawnReset = 0;
 
 	// Check for worldspawn and precache stuff
 	if (FStrEq(STRING(pEntity->v.classname), "worldspawn"))
@@ -1298,14 +1334,14 @@ void NeoTFSGCamera(edict_t *pEntity)
         else
         	EntInfo[ENTINDEX(pEntity)].SelectedSG = NULL;
 
-        if(EntInfo[ENTINDEX(pEntity)].SGCamOn && EntInfo[ENTINDEX(pEntity)].SelectedSG)
+        if(EntInfo[ENTINDEX(pEntity)].SGCamFlags && EntInfo[ENTINDEX(pEntity)].SelectedSG)
         {
         	NeoTFDeactivateRemoteCamera(pEntity);
         	NeoTFActivateRemoteCamera(pEntity, INDEXENT(EntInfo[ENTINDEX(pEntity)].SelectedSG));
         }
     }
 
-    if(FStrEq(Cmd_Argv(0), "+sgcam") && !EntInfo[ENTINDEX(pEntity)].SGCamOn)
+    if(FStrEq(Cmd_Argv(0), "+sgcam") && !EntInfo[ENTINDEX(pEntity)].SGCamFlags)
     {
     	edict_t *pSelected;
         pSelected = INDEXENT(EntInfo[ENTINDEX(pEntity)].SelectedSG);
@@ -1315,7 +1351,7 @@ void NeoTFSGCamera(edict_t *pEntity)
             {
             	NeoTFDeactivateRemoteCamera(pEntity);
 	        	NeoTFActivateRemoteCamera(pEntity, pSelected);
-                EntInfo[ENTINDEX(pEntity)].SGCamOn = 1;
+                EntInfo[ENTINDEX(pEntity)].SGCamFlags = 1;
             }
             else
             {
@@ -1325,7 +1361,7 @@ void NeoTFSGCamera(edict_t *pEntity)
                 {
                 	NeoTFDeactivateRemoteCamera(pEntity);
 		        	NeoTFActivateRemoteCamera(pEntity, pSelected);
-	                EntInfo[ENTINDEX(pEntity)].SGCamOn = 1;
+	                EntInfo[ENTINDEX(pEntity)].SGCamFlags = 1;
                 }
             }
         }
@@ -1337,15 +1373,15 @@ void NeoTFSGCamera(edict_t *pEntity)
             {
             NeoTFDeactivateRemoteCamera(pEntity);
 	       	NeoTFActivateRemoteCamera(pEntity, pSelected);
-            EntInfo[ENTINDEX(pEntity)].SGCamOn = 1;
+            EntInfo[ENTINDEX(pEntity)].SGCamFlags = 1;
             }
         }
     }
 
-    if(FStrEq(Cmd_Argv(0), "-sgcam") && EntInfo[ENTINDEX(pEntity)].SGCamOn)
+    if(FStrEq(Cmd_Argv(0), "-sgcam") && EntInfo[ENTINDEX(pEntity)].SGCamFlags)
     {
     	NeoTFDeactivateRemoteCamera(pEntity);
-        EntInfo[ENTINDEX(pEntity)].SGCamOn = 0;
+        EntInfo[ENTINDEX(pEntity)].SGCamFlags = 0;
     }
 }
 

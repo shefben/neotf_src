@@ -352,7 +352,12 @@ typedef struct enttimes_s
 // ---------------------------------------------------------------------------
 typedef struct entinfo_s
 {
-    int  SGCamOn;               //   0 (I) NeoTFSGCamera; byte-wide at init
+    // 1.9: byte 0 of this int is the "respawn reset already done" flag, set by
+    // NeoTFPlayerPostThink and cleared by DispatchSpawn / ClientPutInServer /
+    // ClientDisConnect / PlayerPreThink. It is NOT the sentrygun-cam flag --
+    // NeoTFSGCamera only ever touches +4 (SelectedSG) and +8 (SGCamFlags).
+    // (1.1 called this slot SGCamOn; that role moved to SGCamFlags at +8.)
+    int  DoneRespawnReset;      //   0 (R) NeoTFPlayerPostThink / ...PreThink
     int  SelectedSG;            //   4 (R) NeoTFGetNextSG / NeoTFSGCamera
     int  SGCamFlags;            //   8 (I) NeoTFSGCamera / NeoTFPlayerView;
                                 //         two bytes zeroed at +8 and +9
