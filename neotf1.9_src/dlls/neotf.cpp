@@ -4166,3 +4166,186 @@ void NeoTFSendStatusBarText(edict_t *pEntity, char *pszText, int a3, int a4)
 	}
 	((unsigned char *)&EntInfo[idx].MGFlags)[1] = 0;
 }
+
+// ===== help subsystem (ntf_help), reversed from NeoTF_i486.so 1.9 =====
+
+// ntfHelpFiles @0x6cf4c0 -- 18 "name.txt,checksum" entries, 80 bytes each.
+static char ntfHelpFiles[18][80];
+// ntfHelpCache @0x6c8440 -- 18 files x 20 lines x 80 bytes.
+static char ntfHelpCache[18][20][80];
+
+// NeoTFDisplayHelp @000b9364 -- show a cached help file to a player (MOTD/ClientPrint) or console.
+void NeoTFDisplayHelp(edict_t *pEntity, int iFile)
+{
+	int iType = (int)CVAR_GET_FLOAT("ntf_helptype");
+	if(pEntity)
+	{
+		char tmp[80], s[128];
+		strncpy(tmp, ntfHelpFiles[iFile], 79);
+		tmp[79] = 0;
+		char *pName = strtok(tmp, ".");
+		sprintf(s, "ntf_help_system_%s", pName ? pName : "");
+		NeoTFLogCommand(pEntity, s);
+	}
+	char header[128];
+	sprintf(header, "NeoTF Version %s - Help System\n\n", "1.9.0");
+
+	if(pEntity)
+	{
+		if(iType == 0 || iType > 1)
+		{
+			MESSAGE_BEGIN(MSG_ONE, ntfMsgIdMOTD, NULL, pEntity);
+				WRITE_BYTE(0);
+				WRITE_STRING(header);
+			MESSAGE_END();
+			if(ntfHelpCache[iFile][0][0])
+			{
+				int line = 0;
+				do
+				{
+					MESSAGE_BEGIN(MSG_ONE, ntfMsgIdMOTD, NULL, pEntity);
+						WRITE_BYTE(0);
+						WRITE_STRING(ntfHelpCache[iFile][line]);
+					MESSAGE_END();
+					++line;
+				}
+				while(line <= 19 && ntfHelpCache[iFile][line][0]);
+			}
+			MESSAGE_BEGIN(MSG_ONE, ntfMsgIdMOTD, NULL, pEntity);
+				WRITE_BYTE(1);
+				WRITE_STRING("\n");
+			MESSAGE_END();
+			NeoTFReloadMOTD(pEntity);
+		}
+		if(iType > 0)
+		{
+			ClientPrint(pEntity, 2, header);
+			if(ntfHelpCache[iFile][0][0])
+			{
+				int line = 0;
+				do
+				{
+					ClientPrint(pEntity, 2, ntfHelpCache[iFile][line]);
+					++line;
+				}
+				while(line <= 19 && ntfHelpCache[iFile][line][0]);
+			}
+		}
+	}
+	else
+	{
+		if(ntfHelpCache[iFile][0][0])
+		{
+			int line = 0;
+			do
+			{
+				UTIL_LogPrintf(ntfHelpCache[iFile][line]);
+				++line;
+			}
+			while(line <= 19 && ntfHelpCache[iFile][line][0]);
+		}
+	}
+}
+
+// NeoTFLoadHelp @000b9654 -- load the 18 help files, checksum them, cache 20 lines each.
+void NeoTFLoadHelp(void)
+{
+	memset(ntfHelpCache, 0, sizeof(ntfHelpCache));
+	memset(ntfHelpFiles, 0, sizeof(ntfHelpFiles));
+	strcpy(ntfHelpFiles[0],  "menu.txt,65");
+	strcpy(ntfHelpFiles[1],  "general.txt,85");
+	strcpy(ntfHelpFiles[2],  "multigun.txt,116");
+	strcpy(ntfHelpFiles[3],  "scout.txt,60");
+	strcpy(ntfHelpFiles[4],  "sniper.txt,26");
+	strcpy(ntfHelpFiles[5],  "soldier.txt,48");
+	strcpy(ntfHelpFiles[6],  "demoman.txt,72");
+	strcpy(ntfHelpFiles[7],  "medic.txt,78");
+	strcpy(ntfHelpFiles[8],  "hwguy.txt,6");
+	strcpy(ntfHelpFiles[9],  "pyro.txt,93");
+	strcpy(ntfHelpFiles[10], "spy.txt,26");
+	strcpy(ntfHelpFiles[11], "engineer.txt,20");
+	strcpy(ntfHelpFiles[12], "server.txt,-1");
+	strcpy(ntfHelpFiles[13], "newremote.txt,17");
+	strcpy(ntfHelpFiles[14], "oldremote.txt,53");
+	strcpy(ntfHelpFiles[15], "mortar.txt,36");
+	strcpy(ntfHelpFiles[16], "entity.txt,97");
+	strcpy(ntfHelpFiles[17], "playervars.txt,109");
+
+	for(int f = 0; f <= 17; ++f)
+	{
+		char *pName = strtok(ntfHelpFiles[f], ",");
+		char *pCS = strtok(NULL, ",");
+		int iExpected = pCS ? atoi(pCS) : -1;
+
+		char path[80];
+		sprintf(path, "%s%s", "tfc/addons/NeoTF/help/", pName);
+		FILE *fp = fopen(path, "r");
+		if(fp)
+		{
+			int lineCount = 0;
+			int byteCount = 0;
+			int checksum = 34;
+			bool skipFirst = (strcmp(pName, "server.txt") != 0);
+			char src[80];
+			while(fgets(src, (int)sizeof(src), fp))
+			{
+				if(!skipFirst)
+					byteCount += (int)strlen(src);
+				if(byteCount > 1023)
+				{
+					UTIL_LogPrintf("[NEOTF] Help files are limited to %d bytes.\n", 1024);
+					UTIL_LogPrintf("[NEOTF] Only loaded part of file '%s'.\n", pName);
+					break;
+				}
+				if(lineCount == 20)
+				{
+					UTIL_LogPrintf("[NEOTF] Help files are limited to %d lines.\n", 20);
+					UTIL_LogPrintf("[NEOTF] Only loaded part of file '%s'.\n", pName);
+					break;
+				}
+				int len = (int)strlen(src);
+				for(int i = 0; i < len; ++i)
+					checksum ^= src[i];
+				if(skipFirst)
+					skipFirst = false;
+				else
+					strcpy(ntfHelpCache[f][lineCount++], src);
+			}
+			fclose(fp);
+
+			if(CVAR_GET_FLOAT("ntf_feature_devmode") > 0.0)
+				UTIL_LogPrintf("[NEOTF] Loaded %d lines / %d bytes from file: %s\n", lineCount, byteCount, path);
+			if((int)CVAR_GET_FLOAT("ntf_feature_devmode") > 1)
+			{
+				NeoTFDisplayHelp(NULL, f);
+				UTIL_LogPrintf("--------------------------------------------\n");
+			}
+			if(iExpected != checksum && iExpected != -1)
+			{
+				UTIL_LogPrintf("[NEOTF] ERROR: Help file <%s> is corrupted!\n", path);
+				UTIL_LogPrintf("[NEOTF] ERROR: Refusing to load file - please reinstall this file!\n");
+				snprintf(ntfHelpCache[f][0], 80, "Help file %s is corrupted!\n", path);
+				snprintf(ntfHelpCache[f][1], 80, "Please inform the server administrator.\n");
+				ntfHelpCache[f][2][0] = 0;
+			}
+		}
+		else
+		{
+			UTIL_LogPrintf("[NEOTF] Unable to open help file: %s\n", path);
+			snprintf(ntfHelpCache[f][0], 80, "Help file %s is missing!\n", path);
+			snprintf(ntfHelpCache[f][1], 80, "Please inform the server administrator.\n");
+		}
+	}
+}
+
+// NeoTFReload @00100090 -- reload areas, auth list, welcome/help/message data.
+void NeoTFReload(void)
+{
+	UTIL_LogPrintf("[NEOTF] Reloading data...\n");
+	AreaDefInit();
+	AreaDefLoad(0);
+	NeoTFReadAuthList();
+	NeoTFReadWelcomeMsg();
+	NeoTFLoadHelp();
+	NeoTFReadMsg();
+}
