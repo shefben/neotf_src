@@ -45,6 +45,8 @@ float NextCvarCheck;
 
 int TeamAlly[4];
 
+playervar_t PlayerVar[32];   // 0x6BFD40 per-player radar/landmine/medic state
+
 // All 21 message-id globals, in the binary's own declaration order (they occupy
 // one contiguous run of 4-byte slots, 0014d10c..0014d15c). See neotf.h.
 int ntfMsgIdConcuss;
@@ -2483,4 +2485,162 @@ bool NeoTFLRLaunchBuild(edict_t *pPlayer, edict_t *pMultigun)
     // TODO(1.9 port): 1.9 has no NeoTFLRLaunchBuild symbol at all -- the MG
     // build functions were restructured. Kept compiling until that port lands.
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Per-entity predicate / flag helpers, reversed from NeoTF_i486.so 1.9.
+// All entvars offsets checked against progdefs.h (edict->v is at edict+128).
+// ---------------------------------------------------------------------------
+
+// NEOFLAG @ 001139b8 -- OR a flag bit into Anim[i].NeoFlags for a live edict.
+void NEOFLAG(edict_t *pEntity, int iFlag)
+{
+	bool bInvalid = false;
+	if(!pEntity || !OFFSET(pEntity))
+		bInvalid = true;
+	if(!bInvalid && !pEntity->free)
+		Anim[ENTINDEX(pEntity)].NeoFlags |= iFlag;
+}
+
+// FNeoFlagged @ 00113a0c
+bool FNeoFlagged(edict_t *pEntity, int iFlag)
+{
+	return (iFlag & Anim[ENTINDEX(pEntity)].NeoFlags) != 0;
+}
+
+// IsAlive @ 00129f18 -- deadflag clear, health > 0, and not noclipping.
+bool IsAlive(edict_t *pEntity)
+{
+	if(pEntity->v.deadflag == DEAD_NO && pEntity->v.health > 0)
+		return pEntity->v.movetype != MOVETYPE_NOCLIP;
+	return false;
+}
+
+// NeoTFIsPlayer @ 00111cb0
+bool NeoTFIsPlayer(edict_t *pEntity)
+{
+	return FStrEq(STRING(pEntity->v.classname), "player");
+}
+
+// NeoTFIsPlayerBot @ 00111890 -- FL_FAKECLIENT.
+bool NeoTFIsPlayerBot(edict_t *pEntity)
+{
+	return (pEntity->v.flags & FL_FAKECLIENT) != 0;
+}
+
+// NeoTFIsInvulnerable @ 0011093c -- an ntf_invulnerable ent guards this player (euser2).
+bool NeoTFIsInvulnerable(edict_t *pEntity)
+{
+	CBaseEntity *pFind = NULL;
+	while((pFind = UTIL_FindEntityByClassname(pFind, "ntf_invulnerable")) != NULL)
+	{
+		if(pFind->pev->euser2 == pEntity)
+			return true;
+	}
+	return false;
+}
+
+// NeoTFIsFlagCarrier @ 0011046c -- an item_tfgoal is owned by this player.
+bool NeoTFIsFlagCarrier(edict_t *pEntity)
+{
+	CBaseEntity *pFind = NULL;
+	while((pFind = UTIL_FindEntityByClassname(pFind, "item_tfgoal")) != NULL)
+	{
+		if(pFind->pev->owner == pEntity)
+			return true;
+	}
+	return false;
+}
+
+// NeoTFHasInvisPowerUp @ 0009dcf0 -- only the FIRST ntf_invis_powerup is checked (sic).
+bool NeoTFHasInvisPowerUp(edict_t *pEntity)
+{
+	CBaseEntity *pFind = UTIL_FindEntityByClassname((CBaseEntity *)NULL, "ntf_invis_powerup");
+	if(pFind && (pFind->pev->owner == pEntity || pFind->pev->euser1 == pEntity))
+		return true;
+	return false;
+}
+
+// NeoTFIsFeignedSpy @ 00113070 -- a spy (playerclass 8) carrying the feign-death deadflag 5.
+bool NeoTFIsFeignedSpy(edict_t *pEntity)
+{
+	if(!pEntity || !OFFSET(pEntity))
+		return false;
+	return !FStrEq(STRING(pEntity->v.netname), "")
+	    && FStrEq(STRING(pEntity->v.classname), "player")
+	    && pEntity->v.playerclass == 8      // spy
+	    && pEntity->v.deadflag == 5;        // NeoTF feign-death
+}
+
+// NeoTFClientDisconnected @ 001116a8 -- classname still "player" but userid gone or netname empty.
+bool NeoTFClientDisconnected(edict_t *pEntity)
+{
+	if(!FStrEq(STRING(pEntity->v.classname), "player"))
+		return false;
+	return GETPLAYERUSERID(pEntity) == -1
+	    || FStrEq(STRING(pEntity->v.netname), "");
+}
+
+// NTF_GetTeamColormap @ 00114578 -- fixed top/bottom colour pair per team.
+int NTF_GetTeamColormap(int iTeam)
+{
+	switch(iTeam)
+	{
+	case 1: return 41110;
+	case 2: return 1274;
+	case 3: return 14125;
+	case 4: return 28260;
+	default: return 0;
+	}
+}
+
+// NTF_ClassLock @ 000b2614 -- force a live player onto their locked class, killing them.
+bool NTF_ClassLock(edict_t *pEntity)
+{
+	if(!pEntity || !OFFSET(pEntity))
+		return false;
+	if(!pEntity->free && NeoTFIsPlayer(pEntity) && pEntity->v.playerclass && pEntity->v.team)
+	{
+		int iLock = EntInfo2[ENTINDEX(pEntity)].ClassLock;
+		if(iLock > 0 && iLock != 10 && iLock <= 11 && pEntity->v.playerclass != iLock)
+		{
+			pEntity->v.playerclass = iLock;
+			if(IsAlive(pEntity))
+				ClientKill(pEntity);
+		}
+	}
+	return false;
+}
+
+// ntfTeamNames @0x6CFA80 -- runtime-filled team-name buffer (.bss, 5 x 16 bytes).
+char ntfTeamNames[5][16];
+
+// NeoTFGetTeamName @ 0010e704 -- team 1..4 name, else the [0] slot.
+char *NeoTFGetTeamName(int iTeam)
+{
+	if((unsigned)(iTeam - 1) <= 3)
+		return ntfTeamNames[iTeam];
+	return ntfTeamNames[0];
+}
+
+// NeoTFIsAlly @ 001126fc -- bit b of TeamAlly[a] (teams are 1-based; -1 to index).
+bool NeoTFIsAlly(edict_t *pOne, edict_t *pTwo)
+{
+	int a = pOne->v.team - 1;
+	int b = pTwo->v.team - 1;
+	return a >= 0 && b >= 0 && ((TeamAlly[a] >> b) & 1) != 0;
+}
+
+// NeoTFGetIFF @ 001127c0 -- 0 no-team, 1 same team, 2 allied, 3 enemy.
+int NeoTFGetIFF(edict_t *pEntity, edict_t *pOther)
+{
+	if(pEntity->v.team == 0)
+		return 0;
+	if(pOther->v.team == 0)
+		return 0;
+	if(pEntity->v.team == pOther->v.team)
+		return 1;
+	if(NeoTFIsAlly(pEntity, pOther))
+		return 2;
+	return 3;
 }

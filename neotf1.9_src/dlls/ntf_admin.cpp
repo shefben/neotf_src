@@ -67,6 +67,30 @@ char NTF_PlayerIP[NTF_MAX_ENTS][64];
 char NTF_MsgReplyTo[NTF_MAX_ENTS][64];
 bool NTF_MsgReceived[NTF_MAX_ENTS];
 
+int MapStart = 0;       // 0x602460 (.bss) mp_teamplay captured at map start
+int ntf_sprBeam = 0;    // sprite model index for admin beams; set at precache
+
+// TFC_Classes @0x14D7C0. In the binary this is a 5-field-per-class record
+// { cmd, DisplayName, alias/model, health, armor }; the port's committed
+// interface is a flat const char*[] read only at [5*classnumber], so the two
+// trailing floats per group (health/armor) are dropped to NULL -- never read.
+// [5*n] gives the 9 selectable classes: scout, sniper, soldier, demoman,
+// medic, hwguy, pyro, spy, engineer.
+const char *TFC_Classes[] = {
+	"spectate", "SPECTATOR", "models/player/scout/scout.mdl", NULL, NULL,	//  0 observer
+	"scout",    "Scout",    "scout",     NULL, NULL,	//  5
+	"sniper",   "Sniper",   "sniper",    NULL, NULL,	// 10
+	"soldier",  "Soldier",  "soldier",   NULL, NULL,	// 15
+	"demoman",  "Demoman",  "demo",      NULL, NULL,	// 20
+	"medic",    "Medic",    "medic",     NULL, NULL,	// 25
+	"hwguy",    "Hwguy",    "hvyweapon", NULL, NULL,	// 30
+	"pyro",     "Pyro",     "pyro",      NULL, NULL,	// 35
+	"spy",      "Spy",      "spy",       NULL, NULL,	// 40
+	"engineer", "Engineer", "engineer",  NULL, NULL,	// 45
+	"randompc", "RandomPC", "models/player/scout/scout.mdl", NULL, NULL,	// 50 (not selectable via [5*1..9])
+	"civilian", "Civilian", "civilian",  NULL, NULL,	// 55
+};
+
 // The binary tests the issued command word with a small inlined helper; every
 // call site is FStrEq(Cmd_Argv(0), x). Named ComW in the Hex-Rays output.
 static bool ComW(const char *pszCmd)

@@ -47,14 +47,14 @@ extern bool   NTF_CreateTankGroup(edict_t *pOwner, const Vector &vecOrigin,
                                   int iTeam, bool bTakeDamage);              // 000e0140
 extern bool   NTF_CreateTankLaserGroup(edict_t *pOwner, const Vector &vecOrigin,
                                        int iTeam, bool bTakeDamage);         // 000e0f78
-extern float NTF_AutoTeamDelay;     // unk_60248C: teamlist is refused until now
+float NTF_AutoTeamDelay = 0;        // unk_60248C: teamlist is refused until now (.bss, 0 at load)
 
 // PlayerList is 5248 bytes == 32 records of 164. Record layout used by
 // ntfsv_teamlist: +0 edict_t *, +4 name[32], +36 authid[...]. Declared as a
 // byte blob because the owning subsystem has not published the struct yet.
 #define NTF_PLAYERLIST_STRIDE   164
 #define NTF_PLAYERLIST_MAX      32
-extern unsigned char PlayerList[NTF_PLAYERLIST_MAX * NTF_PLAYERLIST_STRIDE];
+unsigned char PlayerList[NTF_PLAYERLIST_MAX * NTF_PLAYERLIST_STRIDE];  // .bss blob, NTF_FillPlayerList fills it
 
 
 //-----------------------------------------------------------------------------
@@ -602,9 +602,10 @@ void NTF_SVConCommand(void)
 
 // The trace-ignore edict every UTIL_TraceLine in this function passes. IDA
 // resolves the global at 0x6D0A68 to the HL SDK's g_pBodyQueueHead out of
-// .symtab; NeoTF links the SDK's util.cpp, so the name is real. This trimmed
-// tree does not have it, so it is declared here rather than substituting NULL.
-extern edict_t *g_pBodyQueueHead;
+// .symtab (confirmed: .bss @0x6D0A68, written by NeoTFDispatchSpawn /
+// NeoTFGameDLLInit / NeoTFStartFrame). Defined here as the body-queue head;
+// NULL at load.
+edict_t *g_pBodyQueueHead = NULL;
 
 //-----------------------------------------------------------------------------
 // Shared tails. Every failure path in ntfsv_create prints to the console AND
