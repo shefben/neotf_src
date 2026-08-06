@@ -3879,3 +3879,46 @@ void NTF_Tripbeam(edict_t *pEntity, Vector vecEnd)
 	pBeam->v.animtime = 255;
 	pBeam->v.nextthink = gpGlobals->time + 1.0;
 }
+
+// NeoTFPlayerView @ 0011172c -- the entity a player's camera is currently slaved to.
+edict_t *NeoTFPlayerView(edict_t *pEntity)
+{
+	edict_t *pView;
+	if(CVAR_GET_FLOAT("ntf_old_remotes"))
+	{
+		pView = UTIL_GetEntityByOwner(pEntity, 0, "ntf_remote");
+		if(pView) return pView;
+	}
+	else
+	{
+		pView = UTIL_GetEntityByOwner(pEntity, 0, "ntf_reconremote");
+		if(pView)
+		{
+			if(pView->v.iuser2) pView = NULL;
+			if(pView) return pView;
+		}
+	}
+
+	pView = UTIL_GetEntityByOwner(pEntity, 0, "ntf_admincam");
+	if(!pView)
+	{
+		int idx = ENTINDEX(pEntity);
+		if(EntInfo[idx].SGCamFlags)
+			pView = INDEXENT(EntInfo[idx].SelectedSG);
+		if(!pView)
+		{
+			if(EntBool[idx].SnarkCamOn)
+				pView = UTIL_GetEntityByOwner(pEntity, 2, "ntf_squeak");
+			if(!pView)
+			{
+				pView = UTIL_GetEntityByOwner(pEntity, 0, "ntf_elvis");
+				if(!pView)
+				{
+					pView = UTIL_GetEntityByOwner(pEntity, 0, "massive_anal_enlargement");
+					if(!pView) return pEntity;
+				}
+			}
+		}
+	}
+	return pView;
+}
