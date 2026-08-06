@@ -2883,3 +2883,135 @@ bool UTIL_IsDisguisedSpy(edict_t *pEntity, int iTeam)
 		return pEntity->v.team != iColor;
 	return iTeam == iColor;
 }
+
+// NeoTFTalkEntity @ 000ee944 -- HUD_PRINTTALK a message to a live player.
+// (Binary routes through pvPrivateData->pev->pContainingEntity, which resolves
+// back to pEntity for any normal entity; the NULL-privatedata path is UB.)
+void NeoTFTalkEntity(edict_t *pEntity, char *pszMsg)
+{
+	if(!pEntity || pEntity->free)
+		return;
+	if(FStrEq(STRING(pEntity->v.classname), "player"))
+		ClientPrint(pEntity, 3, pszMsg);
+}
+
+// NeoTFNoSpamTalkEntity @ 000ee9d0 -- as above but rate-limited to 1/sec via NextTalk.
+void NeoTFNoSpamTalkEntity(edict_t *pEntity, char *pszMsg)
+{
+	if(!pEntity->free && NeoTFIsPlayer(pEntity))
+	{
+		if(EntTimes[ENTINDEX(pEntity)].NextTalk <= gpGlobals->time)
+		{
+			NeoTFTalkEntity(pEntity, pszMsg);
+			EntTimes[ENTINDEX(pEntity)].NextTalk = gpGlobals->time + 1.0;
+		}
+	}
+}
+
+// UTIL_SpeakSound @ 0012d03c -- every live player in radius speaks the sentence.
+void UTIL_SpeakSound(const Vector &vecOrigin, int iRange, int iMaxCount, const char *pszSentence)
+{
+	int count = iMaxCount;
+	if(count <= 0) count = 1;
+	if(count > 32) count = 32;
+	if(iRange <= 11) iRange = 12;
+	if(iRange > 2048) iRange = 2048;
+	unsigned char spoken = 0;
+	CBaseEntity *pFind = NULL;
+	do
+	{
+		pFind = UTIL_FindEntityInSphere(pFind, vecOrigin, (float)iRange);
+		if(!pFind) break;
+		if(FStrEq(STRING(pFind->pev->classname), "player"))
+		{
+			edict_t *pEdict = pFind->pev->pContainingEntity;
+			if(IsAlive(pEdict))
+			{
+				static char szCmd[516];
+				sprintf(szCmd, "speak \"%s\"\n", pszSentence);
+				NeoTFExecClientCommand(pEdict, szCmd);
+				spoken = 1;
+			}
+		}
+	} while(spoken < count);
+}
+
+// UTIL_SpeakSoundPlayer @ 0012d13c -- speak near a player's origin.
+void UTIL_SpeakSoundPlayer(edict_t *pEntity, const char *pszSentence)
+{
+	UTIL_SpeakSound(pEntity->v.origin, 8, 1, pszSentence);
+}
+
+// UTIL_EmitPlayerPainSound @ 001143e8 -- random pain sound, 0.5s rate-limited.
+void UTIL_EmitPlayerPainSound(edict_t *pEntity)
+{
+	if(!FStrEq(STRING(pEntity->v.classname), "player")) return;
+	if(EntTimes[ENTINDEX(pEntity)].LastPainSound > gpGlobals->time) return;
+	const char *snd;
+	switch(RANDOM_LONG(0, 5))
+	{
+	case 0:  snd = "player/pain1.wav"; break;
+	case 1:  snd = "player/pain2.wav"; break;
+	case 2:  snd = "player/pain3.wav"; break;
+	case 3:  snd = "player/pain4.wav"; break;
+	case 4:  snd = "player/pain5.wav"; break;
+	default: snd = "player/pain6.wav"; break;
+	}
+	EMIT_SOUND_DYN2(pEntity, CHAN_VOICE, snd, 1.0, 0.8, 0, 100);
+	EntTimes[ENTINDEX(pEntity)].LastPainSound = gpGlobals->time + 0.5;
+}
+
+// FInViewCone2 @ 0008dc00 -- pEntity inside pLooker's 2D (yaw) view cone > flDot.
+bool FInViewCone2(edict_t *pEntity, edict_t *pLooker, float flDot)
+{
+	UTIL_MakeVectors(pLooker->v.angles);
+	float dx = pEntity->v.origin.x - pLooker->v.origin.x;
+	float dy = pEntity->v.origin.y - pLooker->v.origin.y;
+	float dist = sqrt(dx * dx + dy * dy);
+	float nx, ny;
+	if(dist != 0.0)
+	{
+		nx = dx / dist;
+		ny = dy / dist;
+	}
+	else
+	{
+		nx = 0.0;
+		ny = 0.0;
+	}
+	return (nx * gpGlobals->v_forward.x + ny * gpGlobals->v_forward.y) > flDot;
+}
+
+// NTF_DmgNeoTFBuilding @ 000c662c -- subtract damage from a flagged NeoTF building.
+void NTF_DmgNeoTFBuilding(edict_t *pEntity, float flDamage)
+{
+	if(!pEntity || !(*g_engfuncs.pfnEntOffsetOfPEntity)(pEntity)) return;
+	if(pEntity->free) return;
+	if(pEntity->v.takedamage == 0 || !FNeoFlagged(pEntity, 1) || !FNeoFlagged(pEntity, 12))
+		return;
+	pEntity->v.health -= flDamage;
+}
+
+// UTIL_ComputerGibs @ 0012c864 -- broadcast a computer-gib temp entity (svc 23, te 107).
+void UTIL_ComputerGibs(const Vector &vecOrigin, float flSize, int iCount, float flLife)
+{
+	int life = (int)flLife;
+	if(life <= 0) life = 1;
+	if(life > 100) life = 100;
+	if(flSize > 800.0) flSize = 800.0;
+	if(flSize < 128.0) flSize = 128.0;
+	int count = iCount;
+	if(iCount > 10) count = 10;
+	if(count <= 0) count = 1;
+	int iModel = PRECACHE_MODEL("models/computergibs.mdl");
+	MESSAGE_BEGIN(MSG_BROADCAST, SVC_TEMPENTITY);
+		WRITE_BYTE(107);
+		WRITE_COORD(vecOrigin.x);
+		WRITE_COORD(vecOrigin.y);
+		WRITE_COORD(vecOrigin.z);
+		WRITE_COORD(flSize);
+		WRITE_SHORT(iModel);
+		WRITE_SHORT(count);
+		WRITE_BYTE(life);
+	MESSAGE_END();
+}
