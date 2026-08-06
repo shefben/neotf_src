@@ -3472,3 +3472,148 @@ bool UTIL_IsInRespawn(edict_t *pEntity, int iMaxDist)
 	}
 	return true;
 }
+
+// FBoxVisible @ 0012db80 -- trace to up to 5 random points in the target box; first clear one wins.
+bool FBoxVisible(edict_t *pLooker, edict_t *pTarget, Vector &vecTargetOrigin, float flSize)
+{
+	if(pLooker->v.groupinfo == 3)
+	{
+		if(pTarget->v.groupinfo == 0) return false;
+	}
+	else if(pTarget->v.groupinfo == 3)
+	{
+		return false;
+	}
+
+	Vector vecEye = pLooker->v.origin + pLooker->v.view_ofs;
+	int tries = 0;
+	while(1)
+	{
+		Vector vecPoint;
+		vecPoint.x = pTarget->v.origin.x + RANDOM_FLOAT(flSize + pTarget->v.mins.x, pTarget->v.maxs.x - flSize);
+		vecPoint.y = pTarget->v.origin.y + RANDOM_FLOAT(flSize + pTarget->v.mins.y, pTarget->v.maxs.y - flSize);
+		vecPoint.z = pTarget->v.origin.z + RANDOM_FLOAT(flSize + pTarget->v.mins.z, pTarget->v.maxs.z - flSize);
+		TraceResult tr;
+		UTIL_TraceLine(vecEye, vecPoint, ignore_monsters, ignore_glass, pLooker, &tr);
+		if(tr.flFraction == 1.0)
+		{
+			vecTargetOrigin = vecPoint;
+			return true;
+		}
+		if(++tries > 4)
+			return false;
+	}
+}
+
+// NeoTFGetPlayerDamage @ 00112490 -- damage after armour; optionally apply, pain, blood.
+// Returns the damage dealt, or -1.0 if it would be lethal.
+float NeoTFGetPlayerDamage(edict_t *pEntity, float flDamage, bool bApply, bool bPain, bool bBlood)
+{
+	float flAsk = flDamage;
+	float flHealth = pEntity->v.health;
+	if(flDamage < 0.0)
+		flAsk = 0.0;
+	if(!NeoTFIsPlayer(pEntity))
+		return 0.0;
+	if(pEntity->v.takedamage == 0 || NeoTFIsInvulnerable(pEntity) || pEntity->v.health < 1.0
+	   || (pEntity->v.deadflag && !NeoTFIsFeignedSpy(pEntity)))
+		return 0.0;
+
+	if(pEntity->v.armorvalue > 0.0)
+	{
+		float flToArmorSide = flAsk * 0.34999999f;
+		float flArmorDmg = (flAsk - flToArmorSide) * 0.85000002f;
+		if(flArmorDmg <= pEntity->v.armorvalue)
+		{
+			pEntity->v.armorvalue = pEntity->v.armorvalue - flArmorDmg;
+			flAsk = flToArmorSide;
+		}
+		else
+		{
+			pEntity->v.armorvalue = 0.0;
+			flAsk = flAsk - pEntity->v.armorvalue * (1.0f / 0.85000002f);
+		}
+	}
+
+	pEntity->v.punchangle.x = -2.0;
+
+	if(flHealth > flAsk)
+	{
+		if(bApply)
+			pEntity->v.health = pEntity->v.health - (float)(int)flAsk;
+		if(bPain)
+			UTIL_EmitPlayerPainSound(pEntity);
+		if(bBlood)
+		{
+			Vector vecBlood;
+			vecBlood.x = pEntity->v.origin.x;
+			vecBlood.y = pEntity->v.origin.y;
+			vecBlood.z = pEntity->v.origin.z + (float)RANDOM_LONG(0, 24);
+			if(NeoTFIsFeignedSpy(pEntity))
+				vecBlood.z -= 34.0;
+			UTIL_BloodDrips(vecBlood, g_vecZero, 247, 40);
+		}
+		return flAsk;
+	}
+	else
+	{
+		if(pEntity->v.armorvalue > 0.0)
+			pEntity->v.armorvalue = 0.0;
+		return -1.0;
+	}
+}
+
+// NTF_SpawnRocket @ 000caf60 -- spawn a tf_gl_grenade rocket aimed along vecDir.
+edict_t *NTF_SpawnRocket(const Vector &vecOrigin, const Vector &vecDir, int iDamage, edict_t *pOwner)
+{
+	edict_t *pRocket = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
+	if(!pRocket || !(*g_engfuncs.pfnEntOffsetOfPEntity)(pRocket))
+		return NULL;
+	DispatchSpawn(pRocket);
+	pRocket->v.origin = vecOrigin;
+	pRocket->v.owner = pOwner;
+	pRocket->v.dmg = (float)iDamage;
+	pRocket->v.angles = UTIL_VecToAngles(vecDir);
+	UTIL_MakeVectors(pRocket->v.angles);
+	pRocket->v.velocity = gpGlobals->v_forward;
+	pRocket->v.effects &= ~0x40;
+	SET_MODEL(pRocket, "models/rpgrocket.mdl");
+	pRocket->v.gravity = 0.1;
+	pRocket->v.movetype = 5;   // MOVETYPE_FLY
+	pRocket->v.avelocity = Vector(0, 0, 0);
+	return pRocket;
+}
+
+// NTF_DeployViewEnt @ 000e83d0 -- spawn an ntf_view_ent and point the player camera at it.
+edict_t *NTF_DeployViewEnt(edict_t *pPlayer, edict_t *pTank, const Vector &vecOrigin, const Vector &vecView)
+{
+	if(!FStrEq(STRING(pPlayer->v.classname), "player"))
+		return NULL;
+	edict_t *pView = CREATE_NAMED_ENTITY(MAKE_STRING("info_target"));
+	DispatchSpawn(pView);
+	pView->v.view_ofs = vecView;
+	pView->v.angles = pPlayer->v.angles;
+	pView->v.angles.z = 0;
+	pView->v.velocity = g_vecZero;
+	pView->v.avelocity = g_vecZero;
+	pView->v.takedamage = DAMAGE_NO;
+	pView->v.health = 1000000.0;
+	pView->v.solid = SOLID_NOT;
+	pView->v.origin = vecOrigin;
+	pView->v.owner = pPlayer;
+	pView->v.euser1 = pTank ? pTank : pPlayer;
+	pView->v.vuser1 = vecView;
+	pView->v.iuser1 = 0;
+	pView->v.iuser2 = 0;
+	pView->v.iuser3 = 0;
+	pView->v.movetype = MOVETYPE_NOCLIP;
+	pView->v.classname = MAKE_STRING("ntf_view_ent");
+	SET_MODEL(pView, "models/nail.mdl");
+	pView->v.renderamt = 0;
+	pView->v.rendermode = kRenderTransTexture;
+	pView->v.renderfx = kRenderFxNone;
+	NEOFLAG(pView, 5);
+	pView->v.nextthink = gpGlobals->time;
+	SET_VIEW(pPlayer, pView);
+	return pView;
+}
