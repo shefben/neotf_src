@@ -4120,3 +4120,49 @@ void NTF_SetPlayerVars(edict_t *pEntity)
 		}
 	}
 }
+
+// byte_3404E0 @0x3404E0 -- per-player 546-byte status-bar text buffer.
+static char g_StatusBarText[NTF_MAX_ENTS][546];
+
+// NeoTFSendStatusBarText @ 0010f42c -- push status-bar text to a player (mode 0/1/2 by class/flag).
+void NeoTFSendStatusBarText(edict_t *pEntity, char *pszText, int a3, int a4)
+{
+	int idx = ENTINDEX(pEntity);
+	if(NeoTFIsPlayerBot(pEntity))
+	{
+		EntTimes[idx].StatusBarB = 1000000000.0;
+	}
+	else
+	{
+		if(CVAR_GET_FLOAT("ntf_feature_devmode") > 2.0)
+			UTIL_LogPrintf("[NEOTF] Sending StatusBar text to <%s> #%d: '%s'\n",
+			               STRING(pEntity->v.netname), a4, pszText);
+		strncpy(g_StatusBarText[idx], pszText, 127);
+		int cls = pEntity->v.playerclass;
+		int mode = a4;
+		if(cls == 9) mode = 2;   // engineer always mode 2
+		MESSAGE_BEGIN(MSG_ONE, ntfMsgIdStatusText, NULL, pEntity);
+		if(mode == 2)
+		{
+			WRITE_BYTE(2);
+			EntTimes[idx].StatusBarB = gpGlobals->time;
+		}
+		else
+		{
+			if((cls != 8 || mode == 1) && mode)
+				WRITE_BYTE(1);
+			else
+				WRITE_BYTE(0);
+			EntTimes[idx].StatusBarB = 1000000000.0;
+		}
+		WRITE_STRING(pszText);
+		MESSAGE_END();
+		if(a3)
+		{
+			((unsigned char *)&EntInfo[idx].MGFlags)[1] = 1;
+			EntTimes[idx].LastStatusBar = (float)a3 + gpGlobals->time;
+			return;
+		}
+	}
+	((unsigned char *)&EntInfo[idx].MGFlags)[1] = 0;
+}
