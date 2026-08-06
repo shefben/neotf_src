@@ -3617,3 +3617,84 @@ edict_t *NTF_DeployViewEnt(edict_t *pPlayer, edict_t *pTank, const Vector &vecOr
 	SET_VIEW(pPlayer, pView);
 	return pView;
 }
+
+// UTIL_FindPlayer @ 0012c3e4 -- find a player by "#slot", exact authid/userid, or unique name substring.
+edict_t *UTIL_FindPlayer(const char *s1)
+{
+	edict_t *pMatch = NULL;
+	if(s1[0] == '#' && strtol(s1 + 1, NULL, 10) > 0)
+	{
+		int idx = strtol(s1 + 1, NULL, 10);
+		if(idx > gpGlobals->maxClients) return NULL;
+		pMatch = INDEXENT(idx);
+		if(GETPLAYERUSERID(pMatch) <= 0) return NULL;
+	}
+	else
+	{
+		CBaseEntity *pFind = NULL;
+		while((pFind = UTIL_FindEntityByClassname(pFind, "player")) != NULL)
+		{
+			edict_t *pE = pFind->pev->pContainingEntity;
+			if(!strcmp(s1, (*g_engfuncs.pfnGetPlayerAuthId)(pE)))
+				return pE;
+			char s[128];
+			snprintf(s, 128, "%d", GETPLAYERUSERID(pE));
+			if(!strcmp(s1, s))
+				return pE;
+			if(UTIL_IsSubstring(STRING(pE->v.netname), s1, 1))
+			{
+				if(pMatch) return NULL;
+				pMatch = pE;
+			}
+		}
+	}
+	return pMatch;
+}
+
+// NTF_AdjustPlayerCellAmmo @ 000d958c -- give the player cell ammo via a use-ITG.
+void NTF_AdjustPlayerCellAmmo(edict_t *pEntity, int iCells)
+{
+	if(!pEntity || !OFFSET(pEntity) || pEntity->free || !NeoTFIsPlayer(pEntity))
+		return;
+	infotfgoal_t itg;
+	NTF_Init_ITG(&itg);
+	itg.wait = 10.0;
+	itg.ammo_cells = iCells;
+	itg.goal_activation = 0;
+	itg.goal_effects = 1;
+	itg.goal_result = 1;
+	strcpy(itg.noise, "common/null.wav");
+	NTF_SetUseITG(pEntity, itg, true);
+}
+
+// NeoTFUndisguiseSpy @ 00111900 -- drop a spy disguise: spawn an ntf_view_ent style marker.
+void NeoTFUndisguiseSpy(edict_t *pEntity)
+{
+	if(!pEntity || !OFFSET(pEntity)) return;
+	if(pEntity->v.playerclass != 8 || !IsAlive(pEntity)) return;
+	NeoTFLogTriggerCommand(pEntity, "undisguised_spy", pEntity);
+
+	edict_t *pMarker = CREATE_NAMED_ENTITY(MAKE_STRING("info_tfgoal"));
+	infotfgoal_t itg;
+	NTF_Init_ITG(&itg);
+	itg.wait = 30.0;
+	strcpy(itg.message, "#Disguise_Lost");
+	itg.goal_activation = 0;
+	itg.goal_effects = 1;
+	itg.goal_result = 17;
+	NTF_Set_ITG_KeyVal(pMarker, itg);
+
+	DispatchSpawn(pMarker);
+	DispatchUse(pMarker, pEntity);
+	pMarker->v.euser1 = pEntity;
+	pMarker->v.angles = g_vecZero;
+	pMarker->v.origin = pEntity->v.origin;
+	UTIL_SetSize(&pMarker->v, Vector(-8, -8, 0), Vector(8, 8, 16));
+	pMarker->v.spawnflags |= (1<<30);
+	NEOFLAG(pMarker, 3);
+	SET_MODEL(pMarker, "models/nail.mdl");
+	pMarker->v.renderamt = 0;
+	pMarker->v.rendermode = kRenderTransColor;
+	pMarker->v.renderfx = kRenderFxNone;
+	pMarker->v.flags |= FL_KILLME;
+}
