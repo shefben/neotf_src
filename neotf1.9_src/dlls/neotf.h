@@ -37,6 +37,94 @@
 // bouncepad have NO bit in either word -- 1.9 reads those cvars directly at the
 // point of use rather than caching them here.
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// precached_models[] / precached_sounds[] slots.
+// Slots 0..26 and 0..45 are the exact fill order of 1.9's NeoTFPrecacheModels()
+// @00089df8 and NeoTFPrecacheSounds() @0008a0a4 (.bss 006c5800 / 006c5c00).
+// Conditional slots are only filled when their feature bit is set; reading one
+// while the feature is off yields 0, exactly as in the binary.
+// ---------------------------------------------------------------------------
+#define PMDL_LASERBEAM       0  // sprites/laserbeam.spr
+#define PMDL_WHGUN           1  // models/w_hgun.mdl
+#define PMDL_MEDDISP         2  // models/neotf/med-disp.mdl      (FEAT_CUSTOMMODELS)
+#define PMDL_LGTNING         3  // sprites/lgtning.spr
+#define PMDL_TESLA           4  // models/neotf/neo_tesla.mdl     (FEAT_CUSTOMMODELS)
+#define PMDL_ROCKLAUNCH      5  // models/neotf/neo_rocklaunch.mdl(FEAT_CUSTOMMODELS)
+#define PMDL_SENTRY          6  // models/sentry.mdl
+#define PMDL_WCROWBAR        7  // models/w_crowbar.mdl
+#define PMDL_GWAVE1          8  // sprites/gwave1.spr
+#define PMDL_APACHE          9  // models/neotf/neo_apache.mdl
+#define PMDL_OSPREY         10  // models/neotf/neo_osprey.mdl
+#define PMDL_LANDMINE       11  // models/neotf/neo_landmine.mdl
+#define PMDL_CAGE           12  // models/neotf/neo_cage.mdl
+#define PMDL_GARG           13  // models/garg.mdl
+#define PMDL_BLAST          14  // sprites/blast.spr
+#define PMDL_XSPARK4        15  // sprites/xspark4.spr
+#define PMDL_FLARE6         16  // sprites/flare6.spr
+#define PMDL_XENOBEAM       17  // sprites/xenobeam.spr
+#define PMDL_EXIT1          18  // sprites/exit1.spr
+#define PMDL_HOVERBOARD     19  // models/neotf/neo_hoverboard.mdl
+#define PMDL_WSQUEAK        20  // models/w_squeak.mdl
+#define PMDL_DISCHARD       21  // models/neotf/disc_hard.mdl
+#define PMDL_GASBAG         22  // models/gasbag.mdl
+#define PMDL_VTRIPMINE      23  // models/v_tripmine.mdl
+#define PMDL_TENTACLE2      24  // models/tentacle2.mdl           (FEAT2_TENTACLE)
+#define PMDL_BARNACLE       25  // models/barnacle.mdl            (FEAT2_BARNACLE)
+#define PMDL_TREE           26  // models/tree.mdl                (FEAT2_XENTREE)
+// Port-side extension slots: 1.9 precaches these somewhere other than
+// NeoTFPrecacheModels(), but ported tree code still needs a valid index/precache.
+#define PMDL_BUBBLE         27  // sprites/bubble.spr  (TE_BUBBLES, aquajet)
+#define PMDL_PMEDKIT        28  // models/p_medkit.mdl (medic dispenser add-on)
+#define PMDL_FTHROW         29  // sprites/fthrow.spr  (flamegun flame)
+
+#define PSND_BELL1           0  // buttons/bell1.wav
+#define PSND_BEAMSTART15     1  // debris/beamstart15.wav
+#define PSND_DOORMOVE2       2  // doors/doormove2.wav
+#define PSND_ELECTRO5        3  // weapons/electro5.wav
+#define PSND_BUILDING        4  // weapons/building.wav
+#define PSND_PARTICLESUCK1   5  // ambience/particle_suck1.wav
+#define PSND_BEAMSTART9      6  // debris/beamstart9.wav
+#define PSND_BEAMSTART10     7  // debris/beamstart10.wav
+#define PSND_BEAMSTART11     8  // debris/beamstart11.wav
+#define PSND_MORTAR          9  // weapons/mortar.wav
+#define PSND_MINEDEPLOY     10  // weapons/mine_deploy.wav
+#define PSND_BEAMSTART2     11  // debris/beamstart2.wav
+#define PSND_AGFIRE1        12  // agrunt/ag_fire1.wav
+#define PSND_GARATTACK1     13  // garg/gar_attack1.wav
+#define PSND_APROTOR4       14  // apache/ap_rotor4.wav
+#define PSND_ALIENDOOR3     15  // doors/aliendoor3.wav
+#define PSND_HEARTBEAT1     16  // player/heartbeat1.wav
+#define PSND_BREATHE2       17  // player/breathe2.wav
+#define PSND_BLEEEAT        18  // neotf/bleeeat.wav   (FEAT2_LLAMASOUNDS)
+#define PSND_OOORGLE        19  // neotf/ooorgle.wav   (FEAT2_LLAMASOUNDS)
+#define PSND_BRAWWRR        20  // neotf/brawwrr.wav   (FEAT2_LLAMASOUNDS)
+#define PSND_SCREAM7        21  // scientist/scream7.wav
+#define PSND_TUPING         22  // turret/tu_ping.wav
+#define PSND_SQKDEPLOY1     23  // squeek/sqk_deploy1.wav
+#define PSND_SQKHUNT2       24  // squeek/sqk_hunt2.wav
+#define PSND_SQKDIE1        25  // squeek/sqk_die1.wav
+#define PSND_AIRTANK1       26  // items/airtank1.wav
+// 27..38 only when the map's wad list is NOT tfc.wad (see NeoTFPrecacheSounds)
+#define PSND_ITEMBK2        27  // items/itembk2.wav
+#define PSND_DAMAGE2        28  // items/damage2.wav
+#define PSND_PROTECT        29  // items/protect.wav
+#define PSND_PROTECT2       30  // items/protect2.wav
+#define PSND_PROTECT3       31  // items/protect3.wav
+#define PSND_HEVLOGON       32  // fvox/hev_logon.wav
+#define PSND_HEVSHUTDOWN    33  // fvox/hev_shutdown.wav
+#define PSND_INV1           34  // items/inv1.wav
+#define PSND_INV2           35  // items/inv2.wav
+#define PSND_INV3           36  // items/inv3.wav
+#define PSND_DAMAGE         37  // items/damage.wav
+#define PSND_DAMAGE3        38  // items/damage3.wav
+#define PSND_TESING1        39  // tentacle/te_sing1.wav (FEAT2_TENTACLE)
+#define PSND_TESING2        40  // tentacle/te_sing2.wav (FEAT2_TENTACLE)
+#define PSND_CLAWSTRIKE1    41  // zombie/claw_strike1.wav (FEAT2_XENTREE)
+#define PSND_CLAWSTRIKE2    42  // zombie/claw_strike2.wav (FEAT2_XENTREE)
+#define PSND_CLAWSTRIKE3    43  // zombie/claw_strike3.wav (FEAT2_XENTREE)
+#define PSND_CLAWMISS1      44  // zombie/claw_miss1.wav   (FEAT2_XENTREE)
+#define PSND_CLAWMISS2      45  // zombie/claw_miss2.wav   (FEAT2_XENTREE)
+
 #define FEAT_NONE 0
 
 // Set every frame by NeoTFSetFeatures()

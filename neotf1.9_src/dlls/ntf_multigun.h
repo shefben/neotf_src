@@ -56,14 +56,8 @@
 // 006c5800) in this order. Only the entries the multigun subsystem reads are
 // named here; the full table is in the port report.
 // ---------------------------------------------------------------------------
-#define PMDL_LASERBEAM       0  // sprites/laserbeam.spr
-#define PMDL_LGTNING         3  // sprites/lgtning.spr
-#define PMDL_WCROWBAR        7  // models/w_crowbar.mdl
-#define PMDL_GWAVE1          8  // sprites/gwave1.spr
-#define PMDL_BLAST          14  // sprites/blast.spr
-#define PMDL_XSPARK4        15  // sprites/xspark4.spr
-#define PMDL_FLARE6         16  // sprites/flare6.spr
-#define PMDL_EXIT1          18  // sprites/exit1.spr
+// The full table now lives in neotf.h (PMDL_* / PSND_*), filled by
+// NeoTFPrecacheModels() / NeoTFPrecacheSounds().
 
 // ---------------------------------------------------------------------------
 // 1.9 per-entity parallel tables.

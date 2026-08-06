@@ -38,6 +38,12 @@ void  NTF_InitPlayerVars(void);
 void  NTF_InitPlayerVars(edict_t *pEntity);
 void  NTF_InitPlayerList(void);
 void  NTF_InitAnimVars(edict_t *pEntity);
+void  NeoTFPrecacheModels(void);
+void  NeoTFPrecacheSounds(void);
+extern char g_szMapWad[1024];
+extern int  g_iAmmoMedikit, g_iAmmoDetpack, g_iMaxAmmoMedikit, g_iMaxAmmoDetpack;
+extern int  g_iMaxAmmoShells, g_iMaxAmmoNails, g_iMaxAmmoRockets, g_iMaxAmmoCells;
+extern bool g_bMapIsTFCWad;
 float NTF_SetCvarLimits(const char *pszCvar, float flMin, float flMax);
 void  NeoTFAddDHelixTrailToEntity(edict_t *pEntity, Vector vecA, Vector vecB,
                                   Vector vecC, int iWidth, bool bFlag, float flLife);
@@ -426,16 +432,44 @@ int NeoTFPlayerPostThink(edict_t *pEntity)
 
 int NeoTFDispatchKeyValue(edict_t *pEntity, KeyValueData *pkvd)
 {
-	if(FStrEq(STRING(pEntity->v.classname), "info_tfdetect"))
+	// 1.9 @000f0a74: worldspawn contributes the map's "wad" list (used to decide
+	// whether the HL item sounds need precaching); info_tfdetect contributes the
+	// per-map ammo caps and the team alliance masks.
+	if(FStrEq(STRING(pEntity->v.classname), "worldspawn"))
 	{
-    	if(FStrEq(pkvd->szKeyName, "team1_allies"))
-    		TeamAlly[0] = atoi(pkvd->szValue);
-    	if(FStrEq(pkvd->szKeyName, "team2_allies"))
-    		TeamAlly[1] = atoi(pkvd->szValue);
-    	if(FStrEq(pkvd->szKeyName, "team3_allies"))
-    		TeamAlly[2] = atoi(pkvd->szValue);
-    	if(FStrEq(pkvd->szKeyName, "team4_allies"))
-    		TeamAlly[3] = atoi(pkvd->szValue);
+		if(FStrEq(pkvd->szKeyName, "wad"))
+		{
+			g_szMapWad[0] = 0;
+			strncpy(g_szMapWad, pkvd->szValue, sizeof(g_szMapWad) - 1);
+			g_szMapWad[sizeof(g_szMapWad) - 1] = 0;
+		}
+	}
+	else if(FStrEq(STRING(pEntity->v.classname), "info_tfdetect"))
+	{
+		if(FStrEq(pkvd->szKeyName, "ammo_medikit"))
+			g_iAmmoMedikit = atoi(pkvd->szValue);
+		else if(FStrEq(pkvd->szKeyName, "ammo_detpack"))
+			g_iAmmoDetpack = atoi(pkvd->szValue);
+		else if(FStrEq(pkvd->szKeyName, "maxammo_medikit"))
+			g_iMaxAmmoMedikit = atoi(pkvd->szValue);
+		else if(FStrEq(pkvd->szKeyName, "maxammo_detpack"))
+			g_iMaxAmmoDetpack = atoi(pkvd->szValue);
+		else if(FStrEq(pkvd->szKeyName, "maxammo_shells"))
+			g_iMaxAmmoShells = atoi(pkvd->szValue);
+		else if(FStrEq(pkvd->szKeyName, "maxammo_nails"))
+			g_iMaxAmmoNails = atoi(pkvd->szValue);
+		else if(FStrEq(pkvd->szKeyName, "maxammo_rockets"))
+			g_iMaxAmmoRockets = atoi(pkvd->szValue);
+		else if(FStrEq(pkvd->szKeyName, "maxammo_cells"))
+			g_iMaxAmmoCells = atoi(pkvd->szValue);
+		else if(FStrEq(pkvd->szKeyName, "team1_allies"))
+			TeamAlly[0] = atoi(pkvd->szValue);
+		else if(FStrEq(pkvd->szKeyName, "team2_allies"))
+			TeamAlly[1] = atoi(pkvd->szValue);
+		else if(FStrEq(pkvd->szKeyName, "team3_allies"))
+			TeamAlly[2] = atoi(pkvd->szValue);
+		else if(FStrEq(pkvd->szKeyName, "team4_allies"))
+			TeamAlly[3] = atoi(pkvd->szValue);
 	}
     return 0;
 }
@@ -940,92 +974,86 @@ int NeoTFDispatchSpawn(edict_t *pEntity)
 
 	// Check for worldspawn and precache stuff
 	if (FStrEq(STRING(pEntity->v.classname), "worldspawn"))
-	{
-	    AirStrike[0].NextCallTime = gpGlobals->time;
-	    AirStrike[1].NextCallTime = gpGlobals->time;
-	    AirStrike[2].NextCallTime = gpGlobals->time;
-	    AirStrike[3].NextCallTime = gpGlobals->time;
-
-        NextCvarCheck = gpGlobals->time;
-
-	    // See what extra features are enabled
-	    Features = FEAT_NONE;
-	    Features |= CVAR_GET_FLOAT("ntf_feature_spychat") ? FEAT_SPYCHAT : 0;
-	    Features |= CVAR_GET_FLOAT("ntf_feature_radar") ? FEAT_RADAR : 0;
-	    Features |= CVAR_GET_FLOAT("ntf_feature_glyphs") ? FEAT_GLYPHS : 0;
-	    Features |= CVAR_GET_FLOAT("ntf_feature_flashgren") ? FEAT_FLASHGREN : 0;
-        Features |= CVAR_GET_FLOAT("ntf_feature_noplayerscores") ? FEAT_NOPLAYERSCORES : 0;
-        Features |= CVAR_GET_FLOAT("ntf_feature_sgcamera") ? FEAT_SGCAMERA : 0;
-        Features |= CVAR_GET_FLOAT("ntf_feature_laserrocket") ? FEAT_LASERROCKET : 0;
-        Features |= CVAR_GET_FLOAT("ntf_feature_aquaspy") ? FEAT_AQUASPY : 0;
-        Features |= CVAR_GET_FLOAT("ntf_feature_antimissile") ? FEAT_ANTIMISSILE : 0;
-        Features |= CVAR_GET_FLOAT("ntf_feature_devmode") ? FEAT_DEVMODE : 0;
-        Features |= CVAR_GET_FLOAT("ntf_feature_multigun") ? FEAT_MULTIGUN : 0;
-        Features |= CVAR_GET_FLOAT("ntf_feature_location") ? FEAT_LOCATION : 0;
-        Features |= CVAR_GET_FLOAT("ntf_feature_meddisp") ? FEAT_MEDDISP : 0;
-        Features |= CVAR_GET_FLOAT("ntf_feature_airstrike") ? FEAT_AIRSTRIKE : 0;
-
-        Features |= CVAR_GET_FLOAT("ntf_feature_custommodels") ? FEAT_CUSTOMMODELS : 0;
-
-   		precached_models[0] = PRECACHE_MODEL("sprites/laserbeam.spr"); // Beam effects sprite
-   		precached_models[1] = PRECACHE_MODEL("models/invis.mdl"); // Ring of Shadows
-   		precached_models[2] = PRECACHE_MODEL("models/quad.mdl"); // Quad damage
-        precached_models[3] = PRECACHE_MODEL("sprites/lgtning.spr"); // Mortar lightning
-        precached_models[4] = PRECACHE_MODEL ("sprites/bubble.spr"); // bubbles
-        precached_models[5] = PRECACHE_MODEL ("models/w_battery.mdl"); // AntiMissile structure (until someone makes a model for it)
-        precached_models[6] = PRECACHE_MODEL ("models/sentry.mdl"); // Multigun (until someone makes a model for it)
-        precached_models[7] = PRECACHE_MODEL ("models/p_medkit.mdl"); // Medic dispenser add-on
-        precached_models[8] = PRECACHE_MODEL ("sprites/fthrow.spr"); // Flamegun flame
-        if(Features & FEAT_CUSTOMMODELS)
-        {
-	        precached_models[9] = PRECACHE_MODEL ("avatar-x/avadd44.avfil"); // sepp's tesla
-	        precached_models[10] = PRECACHE_MODEL ("avatar-x/avadd45.avfil"); // sepp's rocket launcher
-        }
-
-        precached_sounds[0] = PRECACHE_SOUND("buttons/bell1.wav"); // Radar ping
-        precached_sounds[1] = PRECACHE_SOUND("weapons/grenade_hit1.wav"); // Gren bounce
-        precached_sounds[2] = PRECACHE_SOUND("weapons/grenade_hit2.wav"); // Gren bounce
-        precached_sounds[3] = PRECACHE_SOUND("weapons/grenade_hit3.wav"); // Gren bounce
-        precached_sounds[4] = PRECACHE_SOUND("debris/beamstart15.wav"); // Flash gren explode
-        precached_sounds[5] = PRECACHE_SOUND("weapons/sgun1.wav"); // laserrocket launch
-        precached_sounds[6] = PRECACHE_SOUND("doors/doormove2.wav"); // aquajet
-        precached_sounds[7] = PRECACHE_SOUND("weapons/electro5.wav"); // Anti-missile-missile launch
-        precached_sounds[8] = PRECACHE_SOUND("weapons/building.wav"); // Engineer building
-        precached_sounds[9] = PRECACHE_SOUND("items/medshot4.wav"); // Dispenser heal
-        precached_sounds[10] = PRECACHE_SOUND("weapons/flmfire2.wav"); // Flamegun fire
-        precached_sounds[11] = PRECACHE_SOUND("ambience/particle_suck1.wav"); // Tesla charge
-        precached_sounds[12] = PRECACHE_SOUND("debris/beamstart9.wav"); // Tesla zap 1
-        precached_sounds[13] = PRECACHE_SOUND("debris/beamstart10.wav"); // Tesla zap 2
-        precached_sounds[14] = PRECACHE_SOUND("debris/beamstart11.wav"); // Tesla zap 3
-        precached_sounds[15] = PRECACHE_SOUND("weapons/mortar.wav"); // Airstrike launch
-        precached_sounds[16] = PRECACHE_SOUND("weapons/glauncher.wav"); // Grenade launcher
-        precached_sounds[17] = PRECACHE_SOUND("weapons/glauncher2.wav"); // Grenade launcher 2
-
-        if(Features & FEAT_GLYPHS) NeoTFLoadGlyphs();
-
-        // --- 1.9 map-init tail (00100f50 worldspawn branch) ------------------
-        // The 1.1 body stopped after precache; 1.9 also seeds team names, the
-        // per-team ally/airstrike state, the waypoint/playervar/playerlist
-        // tables, re-samples the map-change feature bits, and loads the auth
-        // list + welcome message. (The .nli beacon system was replaced by the
-        // area system; FEAT_LOCATION now drives AreaDefInit/AreaDefLoad.)
+    {
+        // --- 1.9 worldspawn / map-init branch (00100f50) --------------------
+        // Replaces the 1.1 body, which sampled Features inline and precached a
+        // different (1.1-order) model/sound set. 1.9 delegates both to
+        // NeoTFSetFeatures() and NeoTFPrecacheModels()/Sounds().
         NeoTFSetTeamName(NULL, 0);
         for(int t = 0; t < 4; ++t)
         {
-            TeamAlly[t]  = 0;
+            TeamAlly[t] = 0;
             AirStrike[t].NextCallTime = gpGlobals->time;
         }
+
+        // The worldspawn "wad" key was captured by NeoTFDispatchKeyValue; a map
+        // built on tfc.wad already ships the HL item sounds, so they are skipped.
+        g_bMapIsTFCWad = false;
+        if(g_szMapWad[0])
+            g_bMapIsTFCWad = UTIL_IsSubstring(g_szMapWad, "tfc.wad", 1) ? true : false;
+
+        NextCvarCheck   = gpGlobals->time;
+        NextEntityCheck = gpGlobals->time;
+        NextMsgCheck    = gpGlobals->time + 300.0;
+        MapStart        = (int)CVAR_GET_FLOAT("mp_teamplay");
+
+        g_flNextGravityCheck    = gpGlobals->time + 10.0;
+        g_flNextSpeedballCheck  = gpGlobals->time + 12.0;
+        g_flConfigReloadTime    = gpGlobals->time + 10.0;
+        g_iMaxMultiguns         = (int)CVAR_GET_FLOAT("ntf_max_multiguns");
+        g_iHudHelpIndex         = 0;
+        g_flNextHudHelp         = gpGlobals->time + 60.0;
+        g_flBodyQueueDetectTime = gpGlobals->time + 3.0;
+        g_pBodyQueueHead        = NULL;
+        g_flNextBodyQueueFix    = gpGlobals->time + 60.0;
+
         NTF_InitPlayerWaypoints();
         NTF_InitPlayerVars();
         NTF_InitPlayerList();
+
+        NeoTFSetFeatures();
         NeoTFSetFeaturesAtMapChange(0, 0);
-        if(Features & FEAT_LOCATION)
+
+        // Warpath ships its own models/sounds that clash with ours.
+        if(FStrEq(STRING(gpGlobals->mapname), "warpath"))
         {
-            AreaDefInit();
-            AreaDefLoad(0);
+            if(Features2 & FEAT2_DEVTEST)
+            {
+                CVAR_SET_FLOAT("ntf_feature_devtest", 0);
+                Features2 &= ~FEAT2_DEVTEST;
+            }
+            if(Features2 & FEAT2_TENTACLE)
+            {
+                UTIL_LogPrintf("[NEOTF] Disabling Tentacle models/sounds for Warpath Map.\n");
+                CVAR_SET_FLOAT("ntf_feature_tentacle", 0);
+                Features2 &= ~FEAT2_TENTACLE;
+            }
+            if(Features2 & FEAT2_XENTREE)
+            {
+                UTIL_LogPrintf("[NEOTF] Disabling Xen Tree models for Warpath Map.\n");
+                CVAR_SET_FLOAT("ntf_feature_xentree", 0);
+                Features2 &= ~FEAT2_XENTREE;
+            }
         }
-        NeoTFReadAuthList();
-        NeoTFReadWelcomeMsg();
+
+        if(Features & FEAT_DISABLED)
+        {
+            UTIL_LogPrintf("[NEOTF] ALL NeoTF features disabled for this map!\n");
+        }
+        else
+        {
+            NeoTFPrecacheModels();
+            NeoTFPrecacheSounds();
+            if(Features & FEAT_GLYPHS)
+                NeoTFLoadGlyphs();
+            if(Features & FEAT_LOCATION)
+            {
+                AreaDefInit();
+                AreaDefLoad(0);
+            }
+            NeoTFReadAuthList();
+            NeoTFReadWelcomeMsg();
+        }
     }
     else if(FStrEq(STRING(pEntity->v.classname), "player"))
     {
@@ -4894,6 +4922,13 @@ void DecalGunshot(TraceResult *pTrace, int iBulletType)
 // ===========================================================================
 
 int   ntfDidRegister = 0;            // 1 once user messages are registered
+char  g_szMapWad[1024];              // worldspawn "wad" key (NeoTFDispatchKeyValue)
+// info_tfdetect per-map ammo caps (0x602464..0x602480 in the binary)
+int   g_iAmmoMedikit = 0,  g_iAmmoDetpack = 0;
+int   g_iMaxAmmoMedikit = 0, g_iMaxAmmoDetpack = 0;
+int   g_iMaxAmmoShells = 0, g_iMaxAmmoNails = 0;
+int   g_iMaxAmmoRockets = 0, g_iMaxAmmoCells = 0;
+bool  g_bMapIsTFCWad = false;        // wad list contains tfc.wad
 cvar_t *g_psv_gravity = NULL;        // CVAR_GET_POINTER("sv_gravity")
 float NextEntityCheck = 0;           // 0.1 s entity sweep gate
 float NextMsgCheck    = 0;           // 300 s stored-message gate
@@ -5460,4 +5495,126 @@ void NTF_InitPlayerVars(edict_t *pEntity)
 	PlayerVar[slot].hudprintfix  = 0;
 	PlayerVar[slot].landminetype = 0;
 	PlayerVar[slot].nohudhelp    = 0;
+}
+
+// NeoTFPrecacheModels @ 00089df8 -- fills precached_models[] in this exact order.
+void NeoTFPrecacheModels(void)
+{
+	if(Features & FEAT_DEVMODE)
+		UTIL_LogPrintf("[NEOTF] Precaching models...\n");
+
+	precached_models[PMDL_LASERBEAM] = PRECACHE_MODEL("sprites/laserbeam.spr");
+	precached_models[PMDL_LGTNING]   = PRECACHE_MODEL("sprites/lgtning.spr");
+	precached_models[PMDL_SENTRY]    = PRECACHE_MODEL("models/sentry.mdl");
+	if(Features & FEAT_CUSTOMMODELS)
+	{
+		precached_models[PMDL_MEDDISP]    = PRECACHE_MODEL("models/neotf/med-disp.mdl");
+		precached_models[PMDL_TESLA]      = PRECACHE_MODEL("models/neotf/neo_tesla.mdl");
+		precached_models[PMDL_ROCKLAUNCH] = PRECACHE_MODEL("models/neotf/neo_rocklaunch.mdl");
+	}
+	precached_models[PMDL_WHGUN]      = PRECACHE_MODEL("models/w_hgun.mdl");
+	precached_models[PMDL_WCROWBAR]   = PRECACHE_MODEL("models/w_crowbar.mdl");
+	precached_models[PMDL_GWAVE1]     = PRECACHE_MODEL("sprites/gwave1.spr");
+	precached_models[PMDL_APACHE]     = PRECACHE_MODEL("models/neotf/neo_apache.mdl");
+	precached_models[PMDL_OSPREY]     = PRECACHE_MODEL("models/neotf/neo_osprey.mdl");
+	precached_models[PMDL_LANDMINE]   = PRECACHE_MODEL("models/neotf/neo_landmine.mdl");
+	precached_models[PMDL_CAGE]       = PRECACHE_MODEL("models/neotf/neo_cage.mdl");
+	precached_models[PMDL_GARG]       = PRECACHE_MODEL("models/garg.mdl");
+	precached_models[PMDL_BLAST]      = PRECACHE_MODEL("sprites/blast.spr");
+	precached_models[PMDL_XSPARK4]    = PRECACHE_MODEL("sprites/xspark4.spr");
+	precached_models[PMDL_FLARE6]     = PRECACHE_MODEL("sprites/flare6.spr");
+	precached_models[PMDL_XENOBEAM]   = PRECACHE_MODEL("sprites/xenobeam.spr");
+	precached_models[PMDL_EXIT1]      = PRECACHE_MODEL("sprites/exit1.spr");
+	precached_models[PMDL_HOVERBOARD] = PRECACHE_MODEL("models/neotf/neo_hoverboard.mdl");
+	precached_models[PMDL_WSQUEAK]    = PRECACHE_MODEL("models/w_squeak.mdl");
+	precached_models[PMDL_DISCHARD]   = PRECACHE_MODEL("models/neotf/disc_hard.mdl");
+	precached_models[PMDL_GASBAG]     = PRECACHE_MODEL("models/gasbag.mdl");
+	precached_models[PMDL_VTRIPMINE]  = PRECACHE_MODEL("models/v_tripmine.mdl");
+	if(Features2 & FEAT2_TENTACLE)
+		precached_models[PMDL_TENTACLE2] = PRECACHE_MODEL("models/tentacle2.mdl");
+	if(Features2 & FEAT2_BARNACLE)
+		precached_models[PMDL_BARNACLE]  = PRECACHE_MODEL("models/barnacle.mdl");
+	if(Features2 & FEAT2_XENTREE)
+		precached_models[PMDL_TREE]      = PRECACHE_MODEL("models/tree.mdl");
+
+	// Port-side extension slots -- 1.9 precaches these outside this function,
+	// but ported tree code SET_MODELs them / needs their index.
+	precached_models[PMDL_BUBBLE]  = PRECACHE_MODEL("sprites/bubble.spr");
+	precached_models[PMDL_PMEDKIT] = PRECACHE_MODEL("models/p_medkit.mdl");
+	precached_models[PMDL_FTHROW]  = PRECACHE_MODEL("sprites/fthrow.spr");
+
+	if(Features & FEAT_DEVMODE)
+		UTIL_LogPrintf("[NEOTF] Done precaching models\n");
+}
+
+// NeoTFPrecacheSounds @ 0008a0a4 -- fills precached_sounds[] in this exact order.
+// The 27..38 block is skipped when the map's wad list contains "tfc.wad"
+// (g_bMapIsTFCWad, set from the worldspawn "wad" key by NeoTFDispatchKeyValue).
+void NeoTFPrecacheSounds(void)
+{
+	if(Features & FEAT_DEVMODE)
+		UTIL_LogPrintf("[NEOTF] Precaching sounds...\n");
+
+	precached_sounds[PSND_BELL1]         = PRECACHE_SOUND("buttons/bell1.wav");
+	precached_sounds[PSND_BEAMSTART15]   = PRECACHE_SOUND("debris/beamstart15.wav");
+	precached_sounds[PSND_DOORMOVE2]     = PRECACHE_SOUND("doors/doormove2.wav");
+	precached_sounds[PSND_ELECTRO5]      = PRECACHE_SOUND("weapons/electro5.wav");
+	precached_sounds[PSND_BUILDING]      = PRECACHE_SOUND("weapons/building.wav");
+	precached_sounds[PSND_PARTICLESUCK1] = PRECACHE_SOUND("ambience/particle_suck1.wav");
+	precached_sounds[PSND_BEAMSTART9]    = PRECACHE_SOUND("debris/beamstart9.wav");
+	precached_sounds[PSND_BEAMSTART10]   = PRECACHE_SOUND("debris/beamstart10.wav");
+	precached_sounds[PSND_BEAMSTART11]   = PRECACHE_SOUND("debris/beamstart11.wav");
+	precached_sounds[PSND_MORTAR]        = PRECACHE_SOUND("weapons/mortar.wav");
+	precached_sounds[PSND_MINEDEPLOY]    = PRECACHE_SOUND("weapons/mine_deploy.wav");
+	precached_sounds[PSND_BEAMSTART2]    = PRECACHE_SOUND("debris/beamstart2.wav");
+	precached_sounds[PSND_AGFIRE1]       = PRECACHE_SOUND("agrunt/ag_fire1.wav");
+	precached_sounds[PSND_GARATTACK1]    = PRECACHE_SOUND("garg/gar_attack1.wav");
+	precached_sounds[PSND_APROTOR4]      = PRECACHE_SOUND("apache/ap_rotor4.wav");
+	precached_sounds[PSND_ALIENDOOR3]    = PRECACHE_SOUND("doors/aliendoor3.wav");
+	precached_sounds[PSND_HEARTBEAT1]    = PRECACHE_SOUND("player/heartbeat1.wav");
+	precached_sounds[PSND_BREATHE2]      = PRECACHE_SOUND("player/breathe2.wav");
+	if(Features2 & FEAT2_LLAMASOUNDS)
+	{
+		precached_sounds[PSND_BLEEEAT] = PRECACHE_SOUND("neotf/bleeeat.wav");
+		precached_sounds[PSND_OOORGLE] = PRECACHE_SOUND("neotf/ooorgle.wav");
+		precached_sounds[PSND_BRAWWRR] = PRECACHE_SOUND("neotf/brawwrr.wav");
+	}
+	precached_sounds[PSND_SCREAM7]    = PRECACHE_SOUND("scientist/scream7.wav");
+	precached_sounds[PSND_TUPING]     = PRECACHE_SOUND("turret/tu_ping.wav");
+	precached_sounds[PSND_SQKDEPLOY1] = PRECACHE_SOUND("squeek/sqk_deploy1.wav");
+	precached_sounds[PSND_SQKHUNT2]   = PRECACHE_SOUND("squeek/sqk_hunt2.wav");
+	precached_sounds[PSND_SQKDIE1]    = PRECACHE_SOUND("squeek/sqk_die1.wav");
+	precached_sounds[PSND_AIRTANK1]   = PRECACHE_SOUND("items/airtank1.wav");
+
+	if(!g_bMapIsTFCWad)
+	{
+		precached_sounds[PSND_ITEMBK2]     = PRECACHE_SOUND("items/itembk2.wav");
+		precached_sounds[PSND_DAMAGE2]     = PRECACHE_SOUND("items/damage2.wav");
+		precached_sounds[PSND_PROTECT]     = PRECACHE_SOUND("items/protect.wav");
+		precached_sounds[PSND_PROTECT2]    = PRECACHE_SOUND("items/protect2.wav");
+		precached_sounds[PSND_PROTECT3]    = PRECACHE_SOUND("items/protect3.wav");
+		precached_sounds[PSND_HEVLOGON]    = PRECACHE_SOUND("fvox/hev_logon.wav");
+		precached_sounds[PSND_HEVSHUTDOWN] = PRECACHE_SOUND("fvox/hev_shutdown.wav");
+		precached_sounds[PSND_INV1]        = PRECACHE_SOUND("items/inv1.wav");
+		precached_sounds[PSND_INV2]        = PRECACHE_SOUND("items/inv2.wav");
+		precached_sounds[PSND_INV3]        = PRECACHE_SOUND("items/inv3.wav");
+		precached_sounds[PSND_DAMAGE]      = PRECACHE_SOUND("items/damage.wav");
+		precached_sounds[PSND_DAMAGE3]     = PRECACHE_SOUND("items/damage3.wav");
+	}
+	if(Features2 & FEAT2_TENTACLE)
+	{
+		precached_sounds[PSND_TESING1] = PRECACHE_SOUND("tentacle/te_sing1.wav");
+		precached_sounds[PSND_TESING2] = PRECACHE_SOUND("tentacle/te_sing2.wav");
+	}
+	if(Features2 & FEAT2_XENTREE)
+	{
+		precached_sounds[PSND_CLAWSTRIKE1] = PRECACHE_SOUND("zombie/claw_strike1.wav");
+		precached_sounds[PSND_CLAWSTRIKE2] = PRECACHE_SOUND("zombie/claw_strike2.wav");
+		precached_sounds[PSND_CLAWSTRIKE3] = PRECACHE_SOUND("zombie/claw_strike3.wav");
+		precached_sounds[PSND_CLAWMISS1]   = PRECACHE_SOUND("zombie/claw_miss1.wav");
+		precached_sounds[PSND_CLAWMISS2]   = PRECACHE_SOUND("zombie/claw_miss2.wav");
+	}
+
+	if(Features & FEAT_DEVMODE)
+		UTIL_LogPrintf("[NEOTF] Done precaching sounds\n");
 }
