@@ -121,3 +121,207 @@ C_DLLEXPORT int Meta_Detach(PLUG_LOADTIME now, PL_UNLOAD_REASON reason)
 	// arguments.
 	return TRUE;
 }
+
+//=============================================================================
+// Metamod engine-function interception, reversed from NeoTF_i486.so 1.9.
+// meta_engfuncs is the full passthrough hook table (every engine call routed
+// through engine.cpp's pfn* wrappers); the only hook with real behaviour is
+// pfnGetPlayerAuthId. The _Post table carries only pfnRegUserMsg_Post.
+//=============================================================================
+#include "engine.h"
+
+extern bool mr_meta;                 // meta_api.cpp
+static int  meta_post = 0;           // set while a post-hook re-registers
+
+// pfnGetPlayerAuthId @0x11ce44 -- supercede under Metamod, else the real authid.
+const char *pfnGetPlayerAuthId(edict_t *e)
+{
+	if(!mr_meta)
+		return (*g_engfuncs.pfnGetPlayerAuthId)(e);
+	gpMetaGlobals->mres = MRES_HANDLED;
+	return NULL;
+}
+
+// pfnRegUserMsg_Post @0x11c554 -- re-register the message so NeoTF learns its id.
+int pfnRegUserMsg_Post(const char *pszName, int iSize)
+{
+	meta_post = 1;
+	pfnRegUserMsg(pszName, iSize);
+	meta_post = 0;
+	gpMetaGlobals->mres = MRES_HANDLED;
+	return 0;
+}
+
+static enginefuncs_t meta_engfuncs;
+static enginefuncs_t meta_engfuncs_post;
+
+static void InitMetaEngineFuncs(void)
+{
+	meta_engfuncs.pfnPrecacheModel = pfnPrecacheModel;
+	meta_engfuncs.pfnPrecacheSound = pfnPrecacheSound;
+	meta_engfuncs.pfnSetModel = pfnSetModel;
+	meta_engfuncs.pfnModelIndex = pfnModelIndex;
+	meta_engfuncs.pfnModelFrames = pfnModelFrames;
+	meta_engfuncs.pfnSetSize = pfnSetSize;
+	meta_engfuncs.pfnChangeLevel = pfnChangeLevel;
+	meta_engfuncs.pfnGetSpawnParms = pfnGetSpawnParms;
+	meta_engfuncs.pfnSaveSpawnParms = pfnSaveSpawnParms;
+	meta_engfuncs.pfnVecToYaw = pfnVecToYaw;
+	meta_engfuncs.pfnVecToAngles = pfnVecToAngles;
+	meta_engfuncs.pfnMoveToOrigin = pfnMoveToOrigin;
+	meta_engfuncs.pfnChangeYaw = pfnChangeYaw;
+	meta_engfuncs.pfnChangePitch = pfnChangePitch;
+	meta_engfuncs.pfnFindEntityByString = pfnFindEntityByString;
+	meta_engfuncs.pfnGetEntityIllum = pfnGetEntityIllum;
+	meta_engfuncs.pfnFindEntityInSphere = pfnFindEntityInSphere;
+	meta_engfuncs.pfnFindClientInPVS = pfnFindClientInPVS;
+	meta_engfuncs.pfnEntitiesInPVS = pfnEntitiesInPVS;
+	meta_engfuncs.pfnMakeVectors = pfnMakeVectors;
+	meta_engfuncs.pfnAngleVectors = pfnAngleVectors;
+	meta_engfuncs.pfnCreateEntity = pfnCreateEntity;
+	meta_engfuncs.pfnRemoveEntity = pfnRemoveEntity;
+	meta_engfuncs.pfnCreateNamedEntity = pfnCreateNamedEntity;
+	meta_engfuncs.pfnMakeStatic = pfnMakeStatic;
+	meta_engfuncs.pfnEntIsOnFloor = pfnEntIsOnFloor;
+	meta_engfuncs.pfnDropToFloor = pfnDropToFloor;
+	meta_engfuncs.pfnWalkMove = pfnWalkMove;
+	meta_engfuncs.pfnSetOrigin = pfnSetOrigin;
+	meta_engfuncs.pfnEmitSound = pfnEmitSound;
+	meta_engfuncs.pfnEmitAmbientSound = pfnEmitAmbientSound;
+	meta_engfuncs.pfnTraceLine = pfnTraceLine;
+	meta_engfuncs.pfnTraceToss = pfnTraceToss;
+	meta_engfuncs.pfnTraceMonsterHull = pfnTraceMonsterHull;
+	meta_engfuncs.pfnTraceHull = pfnTraceHull;
+	meta_engfuncs.pfnTraceModel = pfnTraceModel;
+	meta_engfuncs.pfnTraceTexture = pfnTraceTexture;
+	meta_engfuncs.pfnTraceSphere = pfnTraceSphere;
+	meta_engfuncs.pfnGetAimVector = pfnGetAimVector;
+	meta_engfuncs.pfnServerCommand = pfnServerCommand;
+	meta_engfuncs.pfnServerExecute = pfnServerExecute;
+	meta_engfuncs.pfnClientCommand = pfnClientCommand;
+	meta_engfuncs.pfnParticleEffect = pfnParticleEffect;
+	meta_engfuncs.pfnLightStyle = pfnLightStyle;
+	meta_engfuncs.pfnDecalIndex = pfnDecalIndex;
+	meta_engfuncs.pfnPointContents = pfnPointContents;
+	meta_engfuncs.pfnMessageBegin = pfnMessageBegin;
+	meta_engfuncs.pfnMessageEnd = pfnMessageEnd;
+	meta_engfuncs.pfnWriteByte = pfnWriteByte;
+	meta_engfuncs.pfnWriteChar = pfnWriteChar;
+	meta_engfuncs.pfnWriteShort = pfnWriteShort;
+	meta_engfuncs.pfnWriteLong = pfnWriteLong;
+	meta_engfuncs.pfnWriteAngle = pfnWriteAngle;
+	meta_engfuncs.pfnWriteCoord = pfnWriteCoord;
+	meta_engfuncs.pfnWriteString = pfnWriteString;
+	meta_engfuncs.pfnWriteEntity = pfnWriteEntity;
+	meta_engfuncs.pfnCVarRegister = pfnCVarRegister;
+	meta_engfuncs.pfnCVarGetFloat = pfnCVarGetFloat;
+	meta_engfuncs.pfnCVarGetString = pfnCVarGetString;
+	meta_engfuncs.pfnCVarSetFloat = pfnCVarSetFloat;
+	meta_engfuncs.pfnCVarSetString = pfnCVarSetString;
+	meta_engfuncs.pfnPvAllocEntPrivateData = pfnPvAllocEntPrivateData;
+	meta_engfuncs.pfnPvEntPrivateData = pfnPvEntPrivateData;
+	meta_engfuncs.pfnFreeEntPrivateData = pfnFreeEntPrivateData;
+	meta_engfuncs.pfnSzFromIndex = pfnSzFromIndex;
+	meta_engfuncs.pfnAllocString = pfnAllocString;
+	meta_engfuncs.pfnGetVarsOfEnt = pfnGetVarsOfEnt;
+	meta_engfuncs.pfnPEntityOfEntOffset = pfnPEntityOfEntOffset;
+	meta_engfuncs.pfnEntOffsetOfPEntity = pfnEntOffsetOfPEntity;
+	meta_engfuncs.pfnIndexOfEdict = pfnIndexOfEdict;
+	meta_engfuncs.pfnPEntityOfEntIndex = pfnPEntityOfEntIndex;
+	meta_engfuncs.pfnFindEntityByVars = pfnFindEntityByVars;
+	meta_engfuncs.pfnGetModelPtr = pfnGetModelPtr;
+	meta_engfuncs.pfnRegUserMsg = pfnRegUserMsg;
+	meta_engfuncs.pfnAnimationAutomove = pfnAnimationAutomove;
+	meta_engfuncs.pfnGetBonePosition = pfnGetBonePosition;
+	meta_engfuncs.pfnFunctionFromName = pfnFunctionFromName;
+	meta_engfuncs.pfnNameForFunction = pfnNameForFunction;
+	meta_engfuncs.pfnClientPrintf = pfnClientPrintf;
+	meta_engfuncs.pfnServerPrint = pfnServerPrint;
+	meta_engfuncs.pfnGetAttachment = pfnGetAttachment;
+	meta_engfuncs.pfnCRC32_Init = pfnCRC32_Init;
+	meta_engfuncs.pfnCRC32_ProcessBuffer = pfnCRC32_ProcessBuffer;
+	meta_engfuncs.pfnCRC32_ProcessByte = pfnCRC32_ProcessByte;
+	meta_engfuncs.pfnCRC32_Final = pfnCRC32_Final;
+	meta_engfuncs.pfnRandomLong = pfnRandomLong;
+	meta_engfuncs.pfnRandomFloat = pfnRandomFloat;
+	meta_engfuncs.pfnSetView = pfnSetView;
+	meta_engfuncs.pfnTime = pfnTime;
+	meta_engfuncs.pfnCrosshairAngle = pfnCrosshairAngle;
+	meta_engfuncs.pfnLoadFileForMe = pfnLoadFileForMe;
+	meta_engfuncs.pfnFreeFile = pfnFreeFile;
+	meta_engfuncs.pfnEndSection = pfnEndSection;
+	meta_engfuncs.pfnCompareFileTime = pfnCompareFileTime;
+	meta_engfuncs.pfnGetGameDir = pfnGetGameDir;
+	meta_engfuncs.pfnCvar_RegisterVariable = pfnCvar_RegisterVariable;
+	meta_engfuncs.pfnFadeClientVolume = pfnFadeClientVolume;
+	meta_engfuncs.pfnSetClientMaxspeed = pfnSetClientMaxspeed;
+	meta_engfuncs.pfnCreateFakeClient = pfnCreateFakeClient;
+	meta_engfuncs.pfnRunPlayerMove = pfnRunPlayerMove;
+	meta_engfuncs.pfnNumberOfEntities = pfnNumberOfEntities;
+	meta_engfuncs.pfnGetInfoKeyBuffer = pfnGetInfoKeyBuffer;
+	meta_engfuncs.pfnInfoKeyValue = pfnInfoKeyValue;
+	meta_engfuncs.pfnSetKeyValue = pfnSetKeyValue;
+	meta_engfuncs.pfnSetClientKeyValue = pfnSetClientKeyValue;
+	meta_engfuncs.pfnIsMapValid = pfnIsMapValid;
+	meta_engfuncs.pfnStaticDecal = pfnStaticDecal;
+	meta_engfuncs.pfnPrecacheGeneric = pfnPrecacheGeneric;
+	meta_engfuncs.pfnGetPlayerUserId = pfnGetPlayerUserId;
+	meta_engfuncs.pfnBuildSoundMsg = pfnBuildSoundMsg;
+	meta_engfuncs.pfnIsDedicatedServer = pfnIsDedicatedServer;
+	meta_engfuncs.pfnCVarGetPointer = pfnCVarGetPointer;
+	meta_engfuncs.pfnGetPlayerWONId = pfnGetPlayerWONId;
+	meta_engfuncs.pfnInfo_RemoveKey = pfnInfo_RemoveKey;
+	meta_engfuncs.pfnGetPhysicsKeyValue = pfnGetPhysicsKeyValue;
+	meta_engfuncs.pfnSetPhysicsKeyValue = pfnSetPhysicsKeyValue;
+	meta_engfuncs.pfnGetPhysicsInfoString = pfnGetPhysicsInfoString;
+	meta_engfuncs.pfnPrecacheEvent = pfnPrecacheEvent;
+	meta_engfuncs.pfnPlaybackEvent = pfnPlaybackEvent;
+	meta_engfuncs.pfnSetFatPVS = pfnSetFatPVS;
+	meta_engfuncs.pfnSetFatPAS = pfnSetFatPAS;
+	meta_engfuncs.pfnCheckVisibility = pfnCheckVisibility;
+	meta_engfuncs.pfnDeltaSetField = pfnDeltaSetField;
+	meta_engfuncs.pfnDeltaUnsetField = pfnDeltaUnsetField;
+	meta_engfuncs.pfnDeltaAddEncoder = pfnDeltaAddEncoder;
+	meta_engfuncs.pfnGetCurrentPlayer = pfnGetCurrentPlayer;
+	meta_engfuncs.pfnCanSkipPlayer = pfnCanSkipPlayer;
+	meta_engfuncs.pfnDeltaFindField = pfnDeltaFindField;
+	meta_engfuncs.pfnDeltaSetFieldByIndex = pfnDeltaSetFieldByIndex;
+	meta_engfuncs.pfnDeltaUnsetFieldByIndex = pfnDeltaUnsetFieldByIndex;
+	meta_engfuncs.pfnSetGroupMask = pfnSetGroupMask;
+	meta_engfuncs.pfnCreateInstancedBaseline = pfnCreateInstancedBaseline;
+	meta_engfuncs.pfnCvar_DirectSet = pfnCvar_DirectSet;
+	meta_engfuncs.pfnForceUnmodified = pfnForceUnmodified;
+	meta_engfuncs.pfnGetPlayerStats = pfnGetPlayerStats;
+	meta_engfuncs.pfnGetPlayerAuthId = pfnGetPlayerAuthId;
+	meta_engfuncs_post.pfnRegUserMsg = pfnRegUserMsg_Post;
+}
+
+C_DLLEXPORT int GetEngineFunctions(enginefuncs_t *pengfuncsFromEngine, int *interfaceVersion)
+{
+	InitMetaEngineFuncs();
+	if(pengfuncsFromEngine)
+	{
+		if(*interfaceVersion == 138)   // ENGINE_INTERFACE_VERSION
+		{
+			memcpy(pengfuncsFromEngine, &meta_engfuncs, sizeof(enginefuncs_t));
+			return TRUE;
+		}
+		*interfaceVersion = 138;
+	}
+	return FALSE;
+}
+
+C_DLLEXPORT int GetEngineFunctions_Post(enginefuncs_t *pengfuncsFromEngine, int *interfaceVersion)
+{
+	InitMetaEngineFuncs();
+	if(pengfuncsFromEngine)
+	{
+		if(*interfaceVersion == 138)
+		{
+			memcpy(pengfuncsFromEngine, &meta_engfuncs_post, sizeof(enginefuncs_t));
+			return TRUE;
+		}
+		*interfaceVersion = 138;
+	}
+	return FALSE;
+}
