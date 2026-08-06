@@ -3193,3 +3193,41 @@ void UTIL_DumpEntity(edict_t *pEntity, int iIndent)
 	if(!FNullEnt(pEntity->v.euser4))
 		UTIL_DumpEntity(pEntity->v.euser4, iIndent);
 }
+
+// UTIL_IsInputNumber @ 0012c620 -- valid number: >=1 digit, at most one '.',
+// optional single leading '-'.
+bool UTIL_IsInputNumber(const char *pszInput)
+{
+	int digits = 0, dots = 0, minus = 0;
+	for(const char *p = pszInput; *p; ++p)
+	{
+		char c = *p;
+		if((unsigned char)(c - '0') > 9)
+		{
+			if(c == '.')
+			{
+				if(dots > 0) return false;
+				++dots;
+			}
+			else
+			{
+				if(c != '-' || digits > 0 || dots > 0 || minus > 0) return false;
+				++minus;
+			}
+		}
+		else
+			++digits;
+	}
+	return digits != 0;
+}
+
+// VecBModelOrigin @ 0012a224 -- brush-model centre = absmin + size/2.
+Vector VecBModelOrigin(entvars_t *pevBModel)
+{
+	return pevBModel->absmin + pevBModel->size * 0.5;
+}
+
+Vector VecBModelOrigin(edict_t *pEdict)
+{
+	return pEdict->v.absmin + pEdict->v.size * 0.5;
+}

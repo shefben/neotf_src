@@ -2644,3 +2644,69 @@ int NeoTFGetIFF(edict_t *pEntity, edict_t *pOther)
 		return 2;
 	return 3;
 }
+
+// GetTFCBuildingType @ 000c5e44 -- classify a TFC building by classname.
+int GetTFCBuildingType(edict_t *pEntity)
+{
+	const char *cn = STRING(pEntity->v.classname);
+	if(FStrEq(cn, "building_sentrygun"))      return 1;
+	if(FStrEq(cn, "building_sentrygun_base")) return 2;
+	if(FStrEq(cn, "building_dispenser"))      return 3;
+	if(FStrEq(cn, "building_teleporter"))     return 4;
+	return 0;
+}
+
+// NeoTFNoBuildAreas @ 0010e76c -- any blocking brush/monster within iSize of the player.
+bool NeoTFNoBuildAreas(edict_t *pEntity, int iSize)
+{
+	CBaseEntity *pFind = NULL;
+	bool bFound = false;
+	while((pFind = UTIL_FindEntityInSphere(pFind, pEntity->v.origin, (float)iSize)) != NULL)
+	{
+		const char *cn = STRING(pFind->pev->classname);
+		if(FStrEq(cn, "func_nobuild") || FStrEq(cn, "func_door") || FStrEq(cn, "func_door_rotating")
+		|| FStrEq(cn, "func_plat") || FStrEq(cn, "func_platrot") || FStrEq(cn, "func_nogrenades")
+		|| FStrEq(cn, "monster_turret") || FStrEq(cn, "monster_miniturret")
+		|| FStrEq(cn, "info_player_teamspawn") || FStrEq(cn, "func_conveyer"))
+			bFound = true;
+	}
+	return bFound;
+}
+
+// NeoTFNoBuild @ 0010e950 -- reject a build: aiming too low, no room, or a nobuild area.
+bool NeoTFNoBuild(edict_t *pEntity)
+{
+	if(CVAR_GET_FLOAT("ntf_disable_nobuild") != 0)
+		return false;
+
+	if(pEntity->v.v_angle.x > 65.0)
+	{
+		NeoTFNoSpamTalkEntity(pEntity, "> ERROR: you cannot build/launch something at your feet...aim higher.\n");
+		return true;
+	}
+
+	int iDist = 56;
+	if(pEntity->v.playerclass == 4)      // demoman
+		iDist = 40;
+
+	UTIL_MakeVectors(pEntity->v.v_angle);
+	Vector vecStart = pEntity->v.origin;
+	Vector vecEnd = vecStart + gpGlobals->v_forward * iDist;
+	TraceResult tr;
+	UTIL_TraceLine(vecStart, vecEnd, dont_ignore_monsters, pEntity, &tr);
+	if(tr.flFraction != 1.0)
+	{
+		NeoTFNoSpamTalkEntity(pEntity, "> Not enough room to build/launch here.\n");
+		return true;
+	}
+
+	if(NeoTFNoBuildAreas(pEntity, 64))
+	{
+		if(pEntity->v.playerclass == 3)
+			NeoTFNoSpamTalkEntity(pEntity, "> You're not allowed to build or launch remotes from here!\n");
+		else
+			NeoTFNoSpamTalkEntity(pEntity, "> You're not allowed to build here!\n");
+		return true;
+	}
+	return false;
+}
