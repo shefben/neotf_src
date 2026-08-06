@@ -2779,3 +2779,107 @@ float NTF_SetInputLimits(float flValue, float flMin, float flMax)
 		return flMin;
 	return v;
 }
+
+// NTF_GetTFCMissileOwner @ 000c8a3c -- owner of a TFC projectile, if a live player.
+edict_t *NTF_GetTFCMissileOwner(edict_t *pEntity)
+{
+	if(!UTIL_IsValidEntity(pEntity))
+		return NULL;
+	const char *cn = STRING(pEntity->v.classname);
+	if(FStrEq(cn,"tf_weapon_concussiongrenade") || FStrEq(cn,"tf_weapon_gasgrenade")
+	|| FStrEq(cn,"tf_weapon_empgrenade") || FStrEq(cn,"tf_weapon_mirvgrenade")
+	|| FStrEq(cn,"tf_weapon_mirvbomblet") || FStrEq(cn,"tf_weapon_nailgrenade")
+	|| FStrEq(cn,"tf_weapon_napalmgrenade") || FStrEq(cn,"tf_weapon_caltrop")
+	|| FStrEq(cn,"tf_ic_rocket") || FStrEq(cn,"tf_nailgun_nail")
+	|| FStrEq(cn,"tf_rpg_rocket") || FStrEq(cn,"tf_flamethrower_burst")
+	|| FStrEq(cn,"detpack") || FStrEq(cn,"tf_gl_grenade") || FStrEq(cn,"tf_gl_pipebomb"))
+	{
+		edict_t *pOwner = pEntity->v.owner;
+		if(pOwner && (*g_engfuncs.pfnEntOffsetOfPEntity)(pOwner) && !pOwner->free && NeoTFIsPlayer(pOwner))
+			return pOwner;
+	}
+	return NULL;
+}
+
+// UTIL_GetSentryGunFromBase @ 0012cf0c -- the sentrygun sitting on this base, if any.
+edict_t *UTIL_GetSentryGunFromBase(edict_t *pEntity)
+{
+	if(!FStrEq(STRING(pEntity->v.classname), "building_sentrygun_base"))
+		return NULL;
+	Vector vecStart = pEntity->v.origin;
+	Vector vecEnd = vecStart;
+	vecEnd.z += 128.0;
+	UTIL_MakeVectors(pEntity->v.v_angle);
+	TraceResult tr;
+	UTIL_TraceLine(vecStart, vecEnd, dont_ignore_monsters, pEntity, &tr);
+	if(tr.flFraction == 1.0)
+		return NULL;
+	edict_t *pHit = tr.pHit;
+	if(!pHit || !(*g_engfuncs.pfnEntOffsetOfPEntity)(pHit)
+	   || !FStrEq(STRING(pHit->v.classname), "building_sentrygun"))
+		return NULL;
+	return pHit;
+}
+
+// NeoTFFindEntityForward @ 000b1300 -- trace forward flRange from origin+vecOffset.
+edict_t *NeoTFFindEntityForward(edict_t *pEntity, float flRange, const Vector &vecOffset)
+{
+	if(flRange < 1.0)
+		flRange = 1.0;
+	if(flRange > 8192.0)
+		flRange = 8192.0;
+	if(NeoTFIsPlayer(pEntity))
+	{
+		Vector vecAim = pEntity->v.v_angle + pEntity->v.punchangle;
+		UTIL_MakeVectors(vecAim);
+	}
+	else
+		UTIL_MakeVectors(pEntity->v.v_angle);
+	Vector vecStart = pEntity->v.origin + vecOffset;
+	Vector vecEnd = vecStart + gpGlobals->v_forward * flRange;
+	TraceResult tr;
+	UTIL_TraceLine(vecStart, vecEnd, dont_ignore_monsters, pEntity, &tr);
+	return tr.pHit;
+}
+
+// NeoTFFindEntityForward @ 000b143c -- range only, offset = view_ofs.
+edict_t *NeoTFFindEntityForward(edict_t *pEntity, float flRange)
+{
+	return NeoTFFindEntityForward(pEntity, flRange, pEntity->v.view_ofs);
+}
+
+// NeoTFFindEntityForward @ 000b1464 -- default 8192u range.
+edict_t *NeoTFFindEntityForward(edict_t *pEntity)
+{
+	return NeoTFFindEntityForward(pEntity, 8192.0);
+}
+
+// UTIL_GetTeamColor @ 0012b0cc -- map the player's "topcolor" infokey to a team.
+int UTIL_GetTeamColor(edict_t *pEntity)
+{
+	if(!pEntity)
+		return -1;
+	char dest[32];
+	char *pBuf = (*g_engfuncs.pfnGetInfoKeyBuffer)(pEntity);
+	strcpy(dest, (*g_engfuncs.pfnInfoKeyValue)(pBuf, (char *)"topcolor"));
+	if(!strcmp(dest,"150") || !strcmp(dest,"153") || !strcmp(dest,"148") || !strcmp(dest,"140"))
+		return 1;
+	if(!strcmp(dest,"250") || !strcmp(dest,"255") || !strcmp(dest,"5"))
+		return 2;
+	if(!strcmp(dest,"45"))
+		return 3;
+	if(!strcmp(dest,"100") || !strcmp(dest,"80"))
+		return 4;
+	return pEntity->v.team;
+}
+
+// UTIL_IsDisguisedSpy @ 0012cec4 -- a spy showing another team's colour.
+bool UTIL_IsDisguisedSpy(edict_t *pEntity, int iTeam)
+{
+	if(pEntity->v.playerclass != 8)
+		return false;
+	int iColor = UTIL_GetTeamColor(pEntity);
+	if(iTeam == -1)
+		return pEntity->v.team != iColor;
+	return iTeam == iColor;
+}
