@@ -3698,3 +3698,43 @@ void NeoTFUndisguiseSpy(edict_t *pEntity)
 	pMarker->v.renderfx = kRenderFxNone;
 	pMarker->v.flags |= FL_KILLME;
 }
+
+// ---------------------------------------------------------------------------
+// HL SDK boilerplate that NeoTF_i486.so carries no symbol for -- referenced by
+// the port's copied cbase/util code but never reached by NeoTF itself. Standard
+// self-contained definitions; UpdateOnRemove is a no-op because this plugin has
+// no WorldGraph / global-state to unlink from.
+// ---------------------------------------------------------------------------
+
+EHANDLE::operator CBaseEntity *()
+{
+	edict_t *pent = m_pent;
+	if(pent && pent->serialnumber == m_serialnumber)
+		return (CBaseEntity *)GET_PRIVATE(pent);
+	return NULL;
+}
+
+CBaseEntity *EHANDLE::operator = (CBaseEntity *pEntity)
+{
+	if(pEntity)
+	{
+		m_pent = ENT(pEntity->pev);
+		if(m_pent)
+			m_serialnumber = m_pent->serialnumber;
+	}
+	else
+	{
+		m_pent = NULL;
+		m_serialnumber = 0;
+	}
+	return pEntity;
+}
+
+void CBaseEntity::UpdateOnRemove(void)
+{
+}
+
+int SENTENCEG_Lookup(const char *sample, char *sentencenum)
+{
+	return -1;   // NeoTF ships no sentence table; callers treat -1 as "not found".
+}
