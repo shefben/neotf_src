@@ -46,6 +46,7 @@ extern float g_flNextGravityCheck, g_flConfigReloadTime, g_flBodyQueueDetectTime
 extern float g_flNextBodyQueueFix, g_flNextSpeedballCheck, g_flNextHudHelp;
 extern int   g_iHudHelpIndex, g_iMaxMultiguns;
 extern edict_t *g_pBodyQueueHead;   // ntf_svcmd.cpp
+static char s_ConnectName[33][546];  // per-slot connect address (defined once)
 
 int precached_models[256];
 int precached_sounds[256];
@@ -999,8 +1000,29 @@ int NeoTFDispatchSpawn(edict_t *pEntity)
     return 0;
 }
 
+// NeoTFClientConnect @ 00101e6c -- stash the connecting client's address with
+// the ":port" suffix stripped, then hand off to the welcome message.
 void NeoTFClientConnect( edict_t *pEntity, const char *pszName, const char *pszAddress, char szRejectReason[ 128 ]  )
 {
+	char s[64];
+	memset(s, 0, sizeof(s));
+	if(pszAddress)
+	{
+		strncpy(s, pszAddress, sizeof(s));
+		s[sizeof(s) - 1] = 0;
+		char *pColon = strchr(s, ':');
+		if(pColon)
+			*pColon = 0;
+	}
+
+	int idx = ENTINDEX(pEntity);
+	if(idx >= 0 && idx <= 32)
+		strncpy(s_ConnectName[idx], s, 64);
+
+	if(Features & FEAT_DEVMODE)
+		UTIL_LogPrintf("[NEOTF] NeoTFClientConnect: 0x%x (%s)\n", pEntity, s);
+
+	NeoTFWelcomeMsg(pEntity);
 }
 
 void NeoTFSpyChat(edict_t *pEntity)
@@ -4850,7 +4872,6 @@ float g_flNextHudHelp        = 0;    // [271] hud help interval
 int   g_iHudHelpIndex        = 0;    // [272] hud help rotation 0..4
 int   g_iMaxMultiguns        = 0;    // [273] cached ntf_max_multiguns
 
-static char s_ConnectName[33][546];  // per-slot connect name, minus ":port"
 
 // NeoTFStartupMessages @ 000ee810 -- five banner lines through UTIL_LogPrintf.
 void NeoTFStartupMessages(void)
