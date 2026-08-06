@@ -59,7 +59,6 @@ extern float g_flNextGravityCheck, g_flConfigReloadTime, g_flBodyQueueDetectTime
 extern float g_flNextBodyQueueFix, g_flNextSpeedballCheck, g_flNextHudHelp;
 extern int   g_iHudHelpIndex, g_iMaxMultiguns;
 extern edict_t *g_pBodyQueueHead;   // ntf_svcmd.cpp
-static char s_ConnectName[33][546];  // per-slot connect address (defined once)
 
 int precached_models[256];
 int precached_sounds[256];
@@ -924,8 +923,16 @@ int NeoTFClientCommand(edict_t *pEntity)
     return 0;
 }
 
+// NeoTFClientPutInServer @ 001000d0 -- per-slot state reset for a joining
+// client, then the player-only waypoint/playervar init.
 int NeoTFClientPutInServer(edict_t *pEntity)
 {
+    if(Features & FEAT_DEVMODE)
+        UTIL_LogPrintf("[NEOTF] NeoTFClientPutInServer: %p (%s<%d><%s><>)\n",
+                       pEntity, STRING(pEntity->v.netname),
+                       GETPLAYERUSERID(pEntity),
+                       (*g_engfuncs.pfnGetPlayerAuthId)(pEntity));
+
     EntTimes[ENTINDEX(pEntity)].LastGlyph = gpGlobals->time;
     EntTimes[ENTINDEX(pEntity)].LastRadar = gpGlobals->time;
     EntTimes[ENTINDEX(pEntity)].SpawnTime = gpGlobals->time;
@@ -945,6 +952,20 @@ int NeoTFClientPutInServer(edict_t *pEntity)
     EntInfo[ENTINDEX(pEntity)].SGCamOn = 0;
     EntInfo[ENTINDEX(pEntity)].AquaJetOn = 0;
 
+    // Per-slot text records: [0..63] player IP (set in NeoTFClientConnect),
+    // [64]/[96] the two name scratch fields, [128] the status-bar text.
+    if(ENTINDEX(pEntity) >= 0 && ENTINDEX(pEntity) < NTF_MAX_ENTS)
+    {
+        EntChar[ENTINDEX(pEntity)][64]  = 0;
+        EntChar[ENTINDEX(pEntity)][96]  = 0;
+        EntChar[ENTINDEX(pEntity)][128] = 0;
+    }
+
+    if(FStrEq(STRING(pEntity->v.classname), "player"))
+    {
+        NTF_InitPlayerWaypoints(pEntity);
+        NTF_InitPlayerVars(pEntity);
+    }
 	return 0;
 }
 
@@ -1078,9 +1099,14 @@ void NeoTFClientConnect( edict_t *pEntity, const char *pszName, const char *pszA
 			*pColon = 0;
 	}
 
+	// The binary writes this into the 546-byte-stride EntChar record ("s1" in
+	// the listing is the same array): EntChar[idx][0..63] is the player IP.
 	int idx = ENTINDEX(pEntity);
-	if(idx >= 0 && idx <= 32)
-		strncpy(s_ConnectName[idx], s, 64);
+	if(idx >= 0 && idx < NTF_MAX_ENTS)
+	{
+		strncpy(EntChar[idx], s, 64);
+		EntChar[idx][63] = 0;
+	}
 
 	if(Features & FEAT_DEVMODE)
 		UTIL_LogPrintf("[NEOTF] NeoTFClientConnect: 0x%x (%s)\n", pEntity, s);
