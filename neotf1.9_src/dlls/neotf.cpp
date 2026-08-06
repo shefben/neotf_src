@@ -2710,3 +2710,11 @@ bool NeoTFNoBuild(edict_t *pEntity)
 	}
 	return false;
 }
+
+// FVectorEq @ 0011439c -- exact per-component vector equality.
+bool FVectorEq(const Vector &a, const Vector &b)
+{
+	if(a.x != b.x) return false;
+	if(a.y != b.y) return false;
+	return a.z == b.z;
+}
