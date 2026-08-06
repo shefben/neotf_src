@@ -4392,3 +4392,307 @@ void NTF_KillPlayer(edict_t *pVictim, edict_t *pAttacker, const char *pszWeapon)
 	pHurt->v.nextthink = gpGlobals->time;
 	pHurt->v.classname = MAKE_STRING(pszDeath);
 }
+
+extern int NTF_Classify(edict_t *pEntity);   // ntf_monsters.cpp
+static int tracerCount = 0;   // tracerCount_1511 -- global tracer cadence counter
+
+// UTIL_TraceBleed @ 00129208 -- scatter blood decals behind a hit, count/spread by damage.
+void UTIL_TraceBleed(edict_t *pEntity, float flDamage, const Vector &vecDir, TraceResult *ptr, int bloodColor)
+{
+	int count;
+	float spread;
+	if(flDamage < 10.0)      { spread = 0.1f;        count = 1; }
+	else if(flDamage < 25.0) { spread = 0.2f;        count = 2; }
+	else                     { spread = 0.30000001f; count = 4; }
+
+	for(int i = 0; i < count; ++i)
+	{
+		Vector vecTraceDir;
+		vecTraceDir.x = -vecDir.x + RANDOM_FLOAT(-spread, spread);
+		vecTraceDir.y = -vecDir.y + RANDOM_FLOAT(-spread, spread);
+		vecTraceDir.z = -vecDir.z + RANDOM_FLOAT(-spread, spread);
+		Vector vecEnd;
+		vecEnd.x = -172.0f * vecTraceDir.x + ptr->vecEndPos.x;
+		vecEnd.y = -172.0f * vecTraceDir.y + ptr->vecEndPos.y;
+		vecEnd.z = -172.0f * vecTraceDir.z + ptr->vecEndPos.z;
+		TraceResult tr;
+		UTIL_TraceLine(ptr->vecEndPos, vecEnd, ignore_monsters, pEntity, &tr);
+		if(tr.flFraction != 1.0)
+			UTIL_BloodDecalTrace(&tr, bloodColor);
+	}
+}
+
+// NTF_DmgTFCBuilding @ 000c5f3c -- 5-arg form: damage a building crediting an attacker/weapon.
+void NTF_DmgTFCBuilding(edict_t *pEntity, float flDamage, int bGibs, edict_t *pAttacker, const char *pszWeapon)
+{
+	if(!pEntity || !OFFSET(pEntity) || pEntity->free)
+		return;
+	if(!pAttacker || pAttacker == pEntity)
+	{
+		NTF_DmgTFCBuilding(pEntity, flDamage, bGibs);
+		return;
+	}
+	const char *cn = STRING(pEntity->v.classname);
+	if(!FStrEq(cn,"building_sentrygun") && !FStrEq(cn,"building_sentrygun_base")
+	   && !FStrEq(cn,"building_dispenser") && !FStrEq(cn,"building_teleporter"))
+		return;
+	const char *pszDeath = pszWeapon ? pszWeapon : "grenade";
+
+	edict_t *pTarget = NULL;
+	float flHealth = 0.0;
+	switch(GetTFCBuildingType(pEntity))
+	{
+	case 1: case 3: case 4:
+		pTarget = pEntity;
+		flHealth = pEntity->v.health;
+		break;
+	case 2:
+		pTarget = UTIL_GetSentryGunFromBase(pEntity);
+		if(pTarget) flHealth = pEntity->v.health;
+		break;
+	default:
+		break;
+	}
+	float flCap = 5.0;
+	if(flHealth > 5.0) flCap = flHealth;
+	if(pTarget)
+	{
+		if(flDamage < flCap)
+		{
+			pTarget->v.health -= flDamage;
+		}
+		else
+		{
+			edict_t *pHurt = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
+			DispatchSpawn(pHurt);
+			pHurt->v.dmg = flDamage;
+			pHurt->v.origin = VecBModelOrigin(pTarget);
+			pHurt->v.velocity = g_vecZero;
+			pHurt->v.owner = pAttacker;
+			pHurt->v.effects |= EF_NODRAW;
+			pHurt->v.nextthink = gpGlobals->time;
+			pHurt->v.classname = MAKE_STRING(pszDeath);
+			DispatchTouch(pHurt, pTarget);
+		}
+		if(bGibs)
+			UTIL_ComputerGibs(VecBModelOrigin(pTarget), 352.0, 3, 10.0);
+	}
+}
+
+// NTF_FireBullets @ 000c66b4 -- fire cShots bullets in a spread cone, applying NeoTF
+// damage/IFF rules to players and buildings, with tracers, decals and impact sounds.
+void NTF_FireBullets(edict_t *pEntity, int cShots, const Vector &vecSrc, const Vector &vecDirShooting,
+                     const Vector &vecSpread, float flDistance, int iBulletType, int iTracerFreq,
+                     int iDamage, edict_t *pAttacker, const char *pszWeapon)
+{
+	Vector vecUp    = gpGlobals->v_up;
+	Vector vecRight = gpGlobals->v_right;
+	int   iSndPitch = RANDOM_LONG(0, 15);
+	float flSndVol  = RANDOM_FLOAT(0.5, 0.89999998);
+	edict_t *pWorld = INDEXENT(0);
+	edict_t *pInflictor = pAttacker ? pAttacker : pEntity;
+
+	for(int i = 1; i <= cShots; ++i)
+	{
+		float x, y, z;
+		do
+		{
+			x = RANDOM_FLOAT(-0.5, 0.5) + RANDOM_FLOAT(-0.5, 0.5);
+			y = RANDOM_FLOAT(-0.5, 0.5) + RANDOM_FLOAT(-0.5, 0.5);
+			z = x * x + y * y;
+		}
+		while(z > 1.0);
+
+		float fx = x * vecSpread.x;
+		float fy = y * vecSpread.y;
+		Vector vecDir;
+		vecDir.x = vecDirShooting.x + fx * vecUp.x + fy * vecRight.x;
+		vecDir.y = vecDirShooting.y + fx * vecUp.y + fy * vecRight.y;
+		vecDir.z = vecDirShooting.z + fx * vecUp.z + fy * vecRight.z;
+		Vector vecEnd = vecSrc + vecDir * flDistance;
+
+		TraceResult tr;
+		UTIL_TraceLine(vecSrc, vecEnd, dont_ignore_monsters, pEntity, &tr);
+
+		if(iTracerFreq)
+		{
+			bool bTracer = (tracerCount % iTracerFreq) == 0;
+			++tracerCount;
+			if(bTracer)
+			{
+				Vector vecTracerSrc;
+				if(NeoTFIsPlayer(pEntity))
+					vecTracerSrc = vecSrc + Vector(vecUp.x + vecUp.x, vecUp.y + vecUp.y, vecUp.z + vecUp.z - 4.0)
+					             + vecRight * 16.0;
+				else
+					vecTracerSrc = vecSrc;
+
+				if(iBulletType == 4)
+				{
+					if(NeoTFIsPlayer(pEntity))
+						EMIT_SOUND_DYN2(pEntity, CHAN_WEAPON, "weapons/shotgn2.wav", 1.0, 0.80000001, 0, 100);
+					else
+						UTIL_EmitAmbientSound(pWorld, pEntity->v.origin, "weapons/shotgn2.wav", 0.5, 0.80000001, 0, iSndPitch + 96);
+
+					int iCol = (int)CVAR_GET_FLOAT("ntf_test_value1");
+					Vector vecDelta = tr.vecEndPos - vecTracerSrc;
+					float flLen = sqrt(vecDelta.x*vecDelta.x + vecDelta.y*vecDelta.y + vecDelta.z*vecDelta.z);
+					float flWidth = flLen + flLen;
+					if(flWidth > 2000.0) flWidth = 2000.0;
+					if(flWidth < 16.0)   flWidth = 16.0;
+					Vector vecN(0, 0, 1);
+					if(flLen != 0.0)
+						vecN = Vector(vecDelta.x/flLen, vecDelta.y/flLen, vecDelta.z/flLen);
+					Vector vecEndT = vecN * flWidth;
+					MESSAGE_BEGIN(MSG_BROADCAST, SVC_TEMPENTITY, vecTracerSrc);
+						WRITE_BYTE(127);
+						WRITE_COORD(vecTracerSrc.x);
+						WRITE_COORD(vecTracerSrc.y);
+						WRITE_COORD(vecTracerSrc.z);
+						WRITE_COORD(vecEndT.x);
+						WRITE_COORD(vecEndT.y);
+						WRITE_COORD(vecEndT.z);
+						WRITE_BYTE(1);
+						WRITE_BYTE(iCol);
+						WRITE_BYTE(flLen > 10.0 ? (int)(flLen / 10.0) : 1);
+					MESSAGE_END();
+				}
+				else
+				{
+					MESSAGE_BEGIN(MSG_PAS, SVC_TEMPENTITY, vecTracerSrc);
+						WRITE_BYTE(6);
+						WRITE_COORD(vecTracerSrc.x);
+						WRITE_COORD(vecTracerSrc.y);
+						WRITE_COORD(vecTracerSrc.z);
+						WRITE_COORD(tr.vecEndPos.x);
+						WRITE_COORD(tr.vecEndPos.y);
+						WRITE_COORD(tr.vecEndPos.z);
+					MESSAGE_END();
+				}
+			}
+		}
+
+		int iImpact = 0;
+		if(tr.flFraction != 1.0)
+		{
+			if(iDamage && tr.pHit)
+			{
+				edict_t *pHit = tr.pHit;
+				if(pHit->v.takedamage != 0)
+				{
+					if(NeoTFIsPlayer(pHit))
+					{
+						int iff = NeoTFGetIFF(pHit, pInflictor);
+						if(iff == 1 && ENTINDEX(pHit) != ENTINDEX(pInflictor))
+							return;   // teammate (not self)
+						if(iff == 2)
+							return;   // ally
+						bool bBlood = RANDOM_LONG(0, 1) != 0;
+						float dmg = NeoTFGetPlayerDamage(pHit, (float)iDamage, true, true, bBlood);
+						if(dmg == -1.0)
+						{
+							NTF_KillPlayer(pHit, pInflictor, pszWeapon);
+							return;
+						}
+						else if(dmg > 0.0)
+						{
+							pHit->v.dmg_inflictor = pEntity;
+							Vector vd = vecDir;
+							float dl = sqrt(vd.x*vd.x + vd.y*vd.y + vd.z*vd.z);
+							Vector vn(0, 0, 1);
+							if(dl != 0.0) vn = Vector(vd.x/dl, vd.y/dl, vd.z/dl);
+							float kb = pHit->v.maxspeed * 0.125f;
+							pHit->v.velocity = pHit->v.velocity + vn * kb;
+							if(bBlood)
+							{
+								iImpact = 1;
+								pHit->v.dmg_take = dmg;
+								pHit->v.dmg_save = dmg;
+								MESSAGE_BEGIN(MSG_ONE_UNRELIABLE, ntfMsgIdDamage, NULL, pHit);
+									WRITE_BYTE((int)pHit->v.dmg_save);
+									WRITE_BYTE((int)pHit->v.dmg_take);
+									WRITE_LONG(2);
+									WRITE_COORD(-vecDir.x);
+									WRITE_COORD(-vecDir.y);
+									WRITE_COORD(-vecDir.z);
+								MESSAGE_END();
+								UTIL_TraceBleed(pHit, dmg, vecDir, &tr, 247);
+								pHit->v.dmg_take = 0;
+								pHit->v.dmg_save = 0;
+							}
+						}
+					}
+					else
+					{
+						const char *hcn = STRING(pHit->v.classname);
+						if(FStrEq(hcn, "building_sentrygun") || FStrEq(hcn, "building_teleporter"))
+						{
+							if(pInflictor->v.team)
+							{
+								int sgTeam = NeoTFGetSGTeam(pHit);
+								if(sgTeam != pInflictor->v.team && !NeoTFIsAlly(pHit, pInflictor))
+									NTF_DmgTFCBuilding(pHit, (float)iDamage, 1, pInflictor, pszWeapon);
+							}
+							else
+							{
+								NTF_DmgTFCBuilding(pHit, (float)iDamage, 1);
+							}
+						}
+						else
+						{
+							int cls = NTF_Classify(pHit);
+							if(cls > 0 && cls <= 25)
+							{
+								if(pInflictor->v.team == 0
+								   || (pHit->v.team != pInflictor->v.team && !NeoTFIsAlly(pHit, pInflictor)))
+									pHit->v.health -= (float)iDamage;
+							}
+						}
+					}
+				}
+			}
+			else
+			{
+				DecalGunshot(&tr, iBulletType);
+				iImpact = 2;
+			}
+		}
+
+		UTIL_BubbleTrail(vecSrc, tr.vecEndPos, (int)(flDistance * tr.flFraction * 0.015625f));
+
+		if(iImpact)
+		{
+			if(iImpact == 1)
+			{
+				int r = RANDOM_LONG(0, 3);
+				if(r == 1)
+					UTIL_EmitAmbientSound(pWorld, tr.vecEndPos, "weapons/bullet_hit1.wav", flSndVol, 0.80000001, 0, iSndPitch + 96);
+				else if(r == 3)
+					UTIL_EmitAmbientSound(pWorld, tr.vecEndPos, "weapons/bullet_hit2.wav", flSndVol, 0.80000001, 0, iSndPitch + 96);
+			}
+			bool bSparks = false;
+			int r2 = RANDOM_LONG(0, 3);
+			if(r2 == 1)
+				UTIL_EmitAmbientSound(pWorld, tr.vecEndPos, "weapons/ric3.wav", flSndVol, 0.80000001, 0, iSndPitch + 96);
+			else if(r2 == 2)
+				bSparks = true;
+			else if(r2 == 3)
+			{
+				UTIL_EmitAmbientSound(pWorld, tr.vecEndPos, "weapons/ric4.wav", flSndVol, 0.80000001, 0, iSndPitch + 96);
+				bSparks = true;
+			}
+			if(bSparks)
+				UTIL_Sparks(tr.vecEndPos);
+		}
+	}
+}
+
+// DecalGunshot @ 00129640 -- apply a random gunshot decal, but only to BSP/world surfaces.
+void DecalGunshot(TraceResult *pTrace, int iBulletType)
+{
+	if(!UTIL_IsValidEntity(pTrace->pHit))
+		return;
+	edict_t *pHit = pTrace->pHit;
+	if(pHit->v.solid == SOLID_BSP || pHit->v.movetype == MOVETYPE_PUSHSTEP)
+		UTIL_GunshotDecalTrace(pTrace, RANDOM_LONG(0, 4));
+}
