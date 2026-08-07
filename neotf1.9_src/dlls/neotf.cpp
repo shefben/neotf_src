@@ -43,6 +43,10 @@ void  NTF_InitAnimVars(edict_t *pEntity);
 void  NeoTFKillSkullTrail(edict_t *pEntity);
 int   UTIL_GetArmorClass(edict_t *pEntity);
 int   NeoTFPyroHudTarget(edict_t *pEntity);
+bool  NeoTFDemoHudTarget(edict_t *pEntity);   // ntf_specials.cpp @ 000c06f4
+void  NTF_MedicHealScanner(edict_t *pEntity); // ntf_specials.cpp @ 00118180
+bool  NeoTFIsFeignedSpy(edict_t *pEntity);    // this file, @ 00113070
+void  NeoTFSendStatusBarText(edict_t *pEntity, char *pszText, int a3, int a4);
 void  NeoTFMedicHeal(edict_t *pEntity);
 void  NeoTFUpdateStatusBar(edict_t *pEntity);
 bool  NeoTFIsAlly(int iTeamA, int iTeamB);
@@ -289,138 +293,489 @@ void NeoTFGameDLLInit()
 	NeoTFReadMsg();
 }
 
+// ---------------------------------------------------------------------------
+// NeoTFPlayerPreThink @ 000eeae4, 0x1BA6 bytes -- 1.9.0.
+//
+// Recovered from NeoTF_i486.so.  Field names are the neotf.h names; where the
+// binary touches a slot that neotf.h still calls unk_NN the unk_NN name is kept
+// verbatim rather than invented over.
+// ---------------------------------------------------------------------------
 int NeoTFPlayerPreThink(edict_t *pEntity)
 {
-	// Don't do weird shit to non connected players
-    if(FStrEq(STRING(pEntity->v.netname),"") || (!FStrEq(STRING(pEntity->v.classname),"player")))
+	// 000eeae4 guard chain: non-empty netname, live edict, classname "player".
+	// 1.9 added the ->free test; 1.1 had only the two strcmps.
+	if(FStrEq(STRING(pEntity->v.netname), "")) return 0;
+	if(pEntity->free) return 0;
+	if(!FStrEq(STRING(pEntity->v.classname), "player")) return 0;
+
+	int idx = ENTINDEX(pEntity);
+
+	// ---- 000eeb52 -- keep the spy's disguise record in step ----------------
+	// A feigning spy counts as alive here, which is why IsAlive() is ORed with
+	// the deadflag/NeoTFIsFeignedSpy pair.
+	if((IsAlive(pEntity) || (pEntity->v.deadflag && NeoTFIsFeignedSpy(pEntity)))
+	   && pEntity->v.team
+	   && pEntity->v.playerclass == CLASS_SPY
+	   && !NeoTFIsPlayerBot(pEntity))
+	{
+		if(pEntity->v.team && !SpyInfo[idx].DisguiseIndex)
+			SpyInfo[idx].DisguiseIndex = pEntity->v.team;
+
+		int iDisguiseClass = SpyInfo[idx].DisguiseClass;
+
+		if(SpyInfo[idx].DisguiseIndex == pEntity->v.team && iDisguiseClass == CLASS_SPY)
+			SpyInfo[idx].DisguiseTeam = 0;
+		else
+			SpyInfo[idx].DisguiseTeam = 1;
+	}
+
+	// ---- 000eec64 -- deferred HudText, the "ntf_hudtextpro_fix" workaround --
+	// EntChar[idx][416] is the pending HudTextPro string; EntTimes.unk_128 is
+	// its due time.  Neither slot has a better name in neotf.h yet.
+	if((int)CVAR_GET_FLOAT("ntf_hudtextpro_fix"))
+	{
+		if(EntTimes[idx].unk_128 > 0 && EntTimes[idx].unk_128 < gpGlobals->time)
+		{
+			if(EntChar[idx][416])
+			{
+				MESSAGE_BEGIN(MSG_ONE, ntfMsgIdHudText, NULL, pEntity);
+					WRITE_STRING(&EntChar[idx][416]);
+				MESSAGE_END();
+				EntTimes[idx].unk_128 = 0;
+				EntChar[idx][416]     = 0;
+			}
+		}
+	}
+
+	// ---- 000eeda0 -- one-shot welcome, gated by EntTimes.unk_84 ------------
+	if(EntTimes[idx].unk_84 <= gpGlobals->time
+	   && !NeoTFIsPlayerBot(pEntity)
+	   && pEntity->v.playerclass
+	   && pEntity->v.team)
+	{
+		char dest[1024];
+		char s[1240];
+		hudtextparms_t tp;
+
+		EntBool[idx].unk_10  = 1;
+		EntTimes[idx].unk_84 = gpGlobals->time + 1000000000.0f;
+
+		strncpy(dest,
+		        "vox/weapon(e10) elevator(e15) complex(e40) to _comma nearest(e25) overload(e20) team(e15) f",
+		        1023);
+		dest[1023] = 0;
+		sprintf(s, "speak \"%s\"\n", dest);
+		NeoTFExecClientCommand(pEntity, s);
+
+		tp.x = -1.0f;  tp.y = -1.0f;
+		tp.effect = 0;
+		tp.r1 = 255; tp.g1 = 255; tp.b1 = 255; tp.a1 = 50;
+		tp.r2 = 255; tp.g2 = 255; tp.b2 = 0;   tp.a2 = 50;
+		tp.fadeinTime  = 2.0f;
+		tp.fadeoutTime = 2.0f;
+		tp.holdTime    = 5.0f;
+		tp.fxTime      = 0.0f;
+		tp.channel     = 1;
+
+		// 1.9's UTIL_HudMessage takes (edict_t *, parms, text, int); the tree
+		// keeps the SDK's (CBaseEntity *, parms, text).  The trailing 1 the
+		// binary passes has no counterpart here.
+		CBaseEntity *pCEnt = (CBaseEntity *)GET_PRIVATE(pEntity);
+		if(pCEnt)
+			UTIL_HudMessage(pCEnt, tp, "Welcome to NeoTF");
+	}
+
+	// ---- 000eef1e -- frozen players are pinned ----------------------------
+	if(EntBool[idx].Frozen)
+		pEntity->v.velocity = g_vecZero;
+
+	// ---- 000eef5d -- 1 Hz self-heal tick ----------------------------------
+	if(EntTimes[idx].unk_60 <= gpGlobals->time)
+	{
+		if(UTIL_FindEntityByOwner(pEntity, 2, (char *)"ntf_freezethrower")
+		   || UTIL_FindEntityByOwner(pEntity, 2, (char *)"ntf_biocannon_infection")
+		   || UTIL_FindEntityByOwner(pEntity, 5, (char *)"ntf_invis_powerup"))
+		{
+			NeoTFMedicHeal(pEntity);
+		}
+		EntTimes[idx].unk_60 = gpGlobals->time + 1.0f;
+	}
+
+	NTF_MedicHealScanner(pEntity);
+
+	// ---- 000ef00f -- expire the heal cooldown ------------------------------
+	if(EntTimes[idx].NextHeal > 0 && EntTimes[idx].NextHeal < gpGlobals->time)
+		EntTimes[idx].NextHeal = 0;
+
+	// ---- 000ef07f -- beam-ladder release ----------------------------------
+	if(EntTimes[idx].LadderTouch3 > 0 && (Features2 & FEAT2_BEAMLADDER))
+	{
+		if(EntTimes[idx].LadderTouch3 <= gpGlobals->time)
+		{
+			if(pEntity->v.movetype == MOVETYPE_FLY)
+				pEntity->v.movetype = MOVETYPE_WALK;
+			if(pEntity->v.gravity < 1.0)
+				pEntity->v.gravity = 1.0;
+			EntTimes[idx].LadderTouch3 = 0;
+		}
+	}
+
+	// ---- 000ef124 ---------------------------------------------------------
+	if(EntInfo2[idx].ClassLock > 0)
+		NTF_ClassLock(pEntity);
+
+	// ---- 000ef150 -- the death reset --------------------------------------
+	// A feigning spy is "dead" to the engine but must not be reset.
+	if(pEntity->v.deadflag && !NeoTFIsFeignedSpy(pEntity))
+	{
+		// The binary works on the low bytes of these ints, not the whole int.
+		unsigned char *pSGCam  = (unsigned char *)&EntInfo[idx].SGCamFlags;
+		unsigned char *pMGFlag = (unsigned char *)&EntInfo[idx].MGFlags;
+
+		if(pSGCam[0])
+			NeoTFDeactivateRemoteCamera(pEntity);
+
+		if(EntBool[idx].MenuA || EntBool[idx].MenuB)
+			NeoTFClearMenu(pEntity);
+
+		if(pEntity->v.playerclass == CLASS_SPY)
+		{
+			SpyInfo[idx].DisguiseClass = CLASS_SPY;
+			SpyInfo[idx].DisguiseIndex = pEntity->v.team;
+			SpyInfo[idx].DisguiseTeam  = 0;
+		}
+
+		EntTimes[idx].LastGlyph         = gpGlobals->time;
+		EntTimes[idx].LastRadar         = gpGlobals->time;
+		EntTimes[idx].SpawnTime         = gpGlobals->time;
+		EntTimes[idx].LastSayEnemy      = gpGlobals->time;
+		EntTimes[idx].LastAquaJet       = gpGlobals->time;
+		EntTimes[idx].LastLaserRocket   = 0;
+		EntTimes[idx].LastMultigun      = 0;
+		EntTimes[idx].DieTime           = 0;
+		EntTimes[idx].FlashDetonateTime = 0;
+		EntTimes[idx].LastMedDisp       = gpGlobals->time;
+		EntTimes[idx].EventTime         = gpGlobals->time;
+		EntTimes[idx].unk_48            = 0;
+		EntTimes[idx].unk_52            = gpGlobals->time;
+		EntTimes[idx].LastStatusBar     = gpGlobals->time;
+		EntTimes[idx].unk_60            = gpGlobals->time;
+		EntTimes[idx].InfectionEnd      = 0;
+		EntTimes[idx].unk_124           = 0;
+		EntTimes[idx].InfectImmune      = 0;
+		EntTimes[idx].LadderTouch1      = gpGlobals->time;
+		EntTimes[idx].LadderTouch2      = gpGlobals->time;
+		EntTimes[idx].LadderTouch3      = gpGlobals->time;
+		EntTimes[idx].NextTalk          = gpGlobals->time;
+		EntTimes[idx].NextMGBox         = gpGlobals->time;
+		EntTimes[idx].LastPainSound     = gpGlobals->time;
+		EntTimes[idx].unk_92            = gpGlobals->time;
+		EntTimes[idx].unk_96            = gpGlobals->time;
+		EntTimes[idx].unk_100           = 0;
+		EntTimes[idx].NextHeal          = 0;
+
+		((unsigned char *)&EntInfo[idx].DoneRespawnReset)[0] = 0;
+		pSGCam[0]  = 0;
+		pSGCam[1]  = 0;
+		pMGFlag[0] = 0;
+		pMGFlag[1] = 0;
+
+		EntBool[idx].HoverBoardOn = 0;
+		EntBool[idx].MenuA        = 0;
+		EntBool[idx].MenuB        = 0;
+		EntBool[idx].unk_6        = 0;
+		EntBool[idx].SaberDiscOut = 0;
+		EntBool[idx].unk_8        = 0;
+		EntBool[idx].Frozen       = 0;
+		EntBool[idx].AirPodOut    = 0;
+		EntBool[idx].SnarkCamOn   = 0;
+		EntBool[idx].Barnacled    = 0;
+	}
+
+	// ---- 000ef77c ---------------------------------------------------------
+	if(Features & FEAT_NOPLAYERSCORES)
+		pEntity->v.frags = 0;
+
+	if(Features & FEAT_DISABLED)
 		return 0;
 
-	if(pEntity->v.deadflag)
-    {
-    	if(EntInfo[ENTINDEX(pEntity)].SGCamFlags)
-        {
-        	NeoTFDeactivateRemoteCamera(pEntity);
-        }
-        /* Faking player death stuff that didn't work well
-        if(pEntity->v.deadflag == DEAD_DYING)
-        {
-        //pEntity->v.gaitsequence = 0;
-	    pEntity->v.frame = 0;
-    	pEntity->v.sequence = LookupActivity(GET_MODEL_PTR(pEntity), VARS(pEntity), ACT_DIESIMPLE);
-	    pEntity->v.animtime = gpGlobals->time;
-	    pEntity->v.framerate = 1;
-	    pEntity->v.effects |= EF_NOINTERP;
-        }
-        */
-    /* Ditto here
-	float flForward;
-
-	if (FBitSet(pEntity->v.flags, FL_ONGROUND))
+	// ---- 000ef79c -- undo the spy-share fade once its stamp expires -------
+	if(EntTimes[idx].unk_48 > 0 && EntTimes[idx].unk_48 <= gpGlobals->time)
 	{
-		flForward = pEntity->v.velocity.Length() - 20;
-		if (flForward <= 0)
-			pEntity->v.velocity = g_vecZero;
-		else
-			pEntity->v.velocity = flForward * pEntity->v.velocity.Normalize();
+		pEntity->v.renderamt  = 255.0;
+		pEntity->v.rendermode = kRenderNormal;
+		EntTimes[idx].unk_48  = 0;
 	}
-    */
 
-	    EntTimes[ENTINDEX(pEntity)].LastGlyph = gpGlobals->time;
-	    EntTimes[ENTINDEX(pEntity)].LastRadar = gpGlobals->time;
-	    EntTimes[ENTINDEX(pEntity)].SpawnTime = gpGlobals->time;
-	    EntTimes[ENTINDEX(pEntity)].LastSayEnemy = gpGlobals->time;
-	    EntTimes[ENTINDEX(pEntity)].LastAquaJet = gpGlobals->time;
-	    EntTimes[ENTINDEX(pEntity)].LastLaserRocket = 0;
-	    EntTimes[ENTINDEX(pEntity)].DieTime = 0;
-	    EntTimes[ENTINDEX(pEntity)].EventTime = 0;
+	// ---- 000ef833/000efc42 -- the nearby-player scan (256 units) ----------
+	CBaseEntity *pPlayer = NULL;
 
-	    EntBool[ENTINDEX(pEntity)].DoneRespawnReset = 0;
-        EntInfo[ENTINDEX(pEntity)].SGCamFlags = 0;
-        EntInfo[ENTINDEX(pEntity)].AquaJetOn = 0;
-    }
+	while((pPlayer = UTIL_FindEntityByClassname(pPlayer, "player")) != NULL)
+	{
+		Vector vecDelta = pPlayer->pev->origin - pEntity->v.origin;
 
-    // Eliminate player's score if necessary
+		bool bValid = false;
 
-    if(Features & FEAT_NOPLAYERSCORES)
-    {
-    	pEntity->v.frags = 0;
-    }
+		if(((vecDelta.x * vecDelta.x) + (vecDelta.y * vecDelta.y) + (vecDelta.z * vecDelta.z)) < 65536.0
+		   && pPlayer->pev->pContainingEntity != pEntity
+		   && (!pPlayer->pev->deadflag || NeoTFIsFeignedSpy(pPlayer->pev->pContainingEntity))
+		   && (!pEntity->v.deadflag || NeoTFIsFeignedSpy(pEntity)))
+		{
+			bValid = true;
+		}
 
-   	// waterlevel 0 - not in water
-	// waterlevel 1 - feet in water
-	// waterlevel 2 - waist in water
-	// waterlevel 3 - head in water
+		if(!bValid)
+			continue;
 
-    // Stop spies drowning
+		// 000ef8db -- a friendly spy bleeds his invisibility onto whoever he
+		// is standing next to, and both ends get a 0.25s stamp.
+		if(pPlayer->pev->playerclass == CLASS_SPY
+		   && (Features & FEAT_SHARE_SPY)
+		   && pPlayer->pev->team == pEntity->v.team
+		   && pEntity->v.playerclass != CLASS_SPY)
+		{
+			int iAmt = RANDOM_LONG(0, 48);
 
-    if((Features & FEAT_AQUASPY) && (pEntity->v.playerclass==CLASS_SPY) && (pEntity->v.waterlevel >= 2))
-    {
-    	pEntity->v.air_finished = gpGlobals->time + 1;
-        /* Spy's "aquajet" speedburst in water -- removed due to problems with client side prediction of velocity changes
-        if(EntInfo[ENTINDEX(pEntity)].AquaJetOn && ((gpGlobals->time - EntTimes[ENTINDEX(pEntity)].LastAquaJet) > 1))
-        {
-		 	EMIT_SOUND(pEntity, CHAN_ITEM, "doors/doormove2.wav", 1, ATTN_NORM);
-        	UTIL_MakeVectors(pEntity->v.v_angle);
-        	pEntity->v.velocity = pEntity->v.velocity + gpGlobals->v_forward * (AQUAJET_SPEED);
-            if(pEntity->v.velocity.Length() > AQUAJET_SPEED)
-	            pEntity->v.velocity = pEntity->v.velocity.Normalize() * AQUAJET_SPEED;
-            EntTimes[ENTINDEX(pEntity)].LastAquaJet = gpGlobals->time;
-            // Bubble effect
-            if(1)
-            {
-				float flHeight = UTIL_WaterLevel( pEntity->v.origin,  pEntity->v.origin.z, pEntity->v.origin.z + 1024 );
-				flHeight = flHeight - pEntity->v.origin.z;
-				MESSAGE_BEGIN( MSG_PAS, SVC_TEMPENTITY, pEntity->v.origin );
-					WRITE_BYTE( TE_BUBBLES );
-					WRITE_COORD( pEntity->v.origin.x );	// mins
-					WRITE_COORD( pEntity->v.origin.y );
-					WRITE_COORD( pEntity->v.origin.z );
-					WRITE_COORD( pEntity->v.origin.x );	// maxz
-					WRITE_COORD( pEntity->v.origin.y );
-					WRITE_COORD( pEntity->v.origin.z );
-					WRITE_COORD( flHeight );			// height
-					WRITE_SHORT( precached_models[4] );
-					WRITE_BYTE( 10 ); // count
-					WRITE_COORD( 8 ); // speed
+			pEntity->v.renderamt  = 0;
+			pEntity->v.rendermode = kRenderTransColor;
+			EntTimes[idx].unk_48  = gpGlobals->time + 0.25;
+
+			pPlayer->pev->rendermode = kRenderTransColor;
+			if(pPlayer->pev->button & IN_ATTACK)
+				iAmt = 255;
+			pPlayer->pev->renderamt = (float)iAmt;
+
+			EntTimes[ENTINDEX(pPlayer->pev->pContainingEntity)].unk_48 =
+				gpGlobals->time + 0.25;
+
+			if(EntTimes[idx].EventTime <= gpGlobals->time)
+			{
+				int iOfs = -32;
+				if(pEntity->v.flags & FL_DUCKING)
+					iOfs += 14;
+
+				Vector vecOrg = pEntity->v.origin + Vector(0, 0, (float)iOfs);
+
+				MESSAGE_BEGIN(MSG_BROADCAST, SVC_TEMPENTITY, NULL, (edict_t *)NULL);
+					WRITE_BYTE(TE_BEAMTORUS);
+					WRITE_COORD(vecOrg.x);
+					WRITE_COORD(vecOrg.y);
+					WRITE_COORD(vecOrg.z);
+					WRITE_COORD(vecOrg.x);
+					WRITE_COORD(vecOrg.y);
+					WRITE_COORD(vecOrg.z + 128.0);
+					WRITE_SHORT(precached_models[0]);
+					WRITE_BYTE(0);      // start frame
+					WRITE_BYTE(0);      // frame rate
+					WRITE_BYTE(4);      // life
+					WRITE_BYTE(2);      // width
+					WRITE_BYTE(0);      // noise
+					WRITE_BYTE(128);    // r
+					WRITE_BYTE(0);      // g
+					WRITE_BYTE(128);    // b
+					WRITE_BYTE(128);    // brightness
+					WRITE_BYTE(0);      // scroll speed
 				MESSAGE_END();
-            }
-        }
-        */
-    }
 
-    // Check for grens going off in hand and also make them be thrown when the player dies
-    if(EntInfo[ENTINDEX(pEntity)].FlashGrenPrimed && (pEntity->v.deadflag || (gpGlobals->time >= EntInfo[ENTINDEX(pEntity)].FlashGrenPrimed + 4)))
-    {
-		edict_t *pFlash;
-    	UTIL_MakeVectors(pEntity->v.v_angle);
-    	pFlash = CREATE_NAMED_ENTITY(MAKE_STRING("info_target"));
-    	DispatchSpawn(pFlash);
-    	pFlash->v.origin = pEntity->v.origin;
-    	pFlash->v.owner = pEntity;
-    	pFlash->v.angles = Vector(0, pEntity->v.v_angle.y, 0);
-    	pFlash->v.velocity = pEntity->v.deadflag ? Vector(0, 0, 32) : pEntity->v.velocity + gpGlobals->v_forward*400 + Vector(0, 0, 32);
-        pFlash->v.takedamage = DAMAGE_NO;
-        pFlash->v.health = 1;
-        pFlash->v.movetype = MOVETYPE_BOUNCE;
-        pFlash->v.nextthink = gpGlobals->time;
-        pFlash->v.gravity = 0.5;
-        pFlash->v.friction = 0.8;
-        pFlash->v.solid = SOLID_BBOX;
-    	SET_MODEL(pFlash, "models/conc_grenade.mdl");
-    	UTIL_SetSize(VARS(pFlash), Vector(0, 0, 0), Vector(0, 0, 0));
-    	pFlash->v.classname = MAKE_STRING("ntf_flashgren");
-        EntTimes[ENTINDEX(pFlash)].FlashDetonateTime = EntInfo[ENTINDEX(pEntity)].FlashGrenPrimed + 4;
-        EntInfo[ENTINDEX(pEntity)].FlashGrenPrimed = 0;
-        MESSAGE_BEGIN(MSG_ONE, 79, NULL, pEntity);
-			WRITE_BYTE(0);
-			WRITE_CHAR(100);
-			WRITE_CHAR(95);
-			WRITE_STRING("concussiongrenade");
-			WRITE_BYTE(255);
-			WRITE_BYTE(160);
-			WRITE_BYTE(0);
-        MESSAGE_END();
-    }
+				EntTimes[idx].EventTime = gpGlobals->time + 0.25;
+			}
+		}
+
+		// 000efbce -- a friendly HW guy shares his armour class' cap.
+		if(pPlayer->pev->playerclass == CLASS_HWGUY
+		   && (Features & FEAT_SHARE_HWGUY)
+		   && pPlayer->pev->team == pEntity->v.team)
+		{
+			int   iArmorClass = UTIL_GetArmorClass(pEntity);
+			float flArmor     = 0;
+
+			if(iArmorClass == 1)      flArmor = 50.0;
+			else if(iArmorClass == 2) flArmor = 100.0;
+			else if(iArmorClass == 3) flArmor = 150.0;
+
+			if(flArmor != 0 && flArmor > pEntity->v.armorvalue)
+				pEntity->v.armorvalue = flArmor;
+		}
+	}
+
+	// ---- 000efc5d -- stop spies drowning ----------------------------------
+	if((Features & FEAT_AQUASPY)
+	   && pEntity->v.playerclass == CLASS_SPY
+	   && pEntity->v.waterlevel > 1)
+	{
+		pEntity->v.air_finished = gpGlobals->time + 1.0;
+	}
+
+	// ---- 000efc87 -- the pyro / demoman hud target icon -------------------
+	if(!NeoTFIsPlayerBot(pEntity))
+	{
+		int iClass = pEntity->v.playerclass;
+
+		if(iClass == CLASS_PYRO || iClass == CLASS_DEMOMAN)
+		{
+			Vector vecColour(0, 0, 0);
+			bool   bOn;
+
+			if(iClass == CLASS_PYRO)
+			{
+				bOn       = (NeoTFPyroHudTarget(pEntity) != 0);
+				vecColour = Vector(0, 128, 255);
+			}
+			else
+			{
+				bOn       = (NeoTFDemoHudTarget(pEntity) != 0);
+				vecColour = Vector(255, 255, 255);
+			}
+
+			if(bOn)
+			{
+				if(!EntBool[idx].unk_6)
+				{
+					MESSAGE_BEGIN(MSG_ONE, ntfMsgIdStatusIcon, NULL, pEntity);
+						WRITE_BYTE(1);
+						WRITE_STRING("suit_empty");
+						WRITE_BYTE((int)vecColour.x);
+						WRITE_BYTE((int)vecColour.y);
+						WRITE_BYTE((int)vecColour.z);
+					MESSAGE_END();
+
+					EntBool[idx].unk_6 = 1;
+
+					if((int)CVAR_GET_FLOAT("ntf_feature_devmode") > 2)
+						NeoTFTalkEntity(pEntity, (char *)"DEBUG: HUD Target Icon ON\n");
+				}
+			}
+			else if(EntBool[idx].unk_6 == 1)
+			{
+				MESSAGE_BEGIN(MSG_ONE, ntfMsgIdStatusIcon, NULL, pEntity);
+					WRITE_BYTE(0);
+					WRITE_STRING("suit_empty");
+					WRITE_BYTE((int)vecColour.x);
+					WRITE_BYTE((int)vecColour.y);
+					WRITE_BYTE((int)vecColour.z);
+				MESSAGE_END();
+
+				EntBool[idx].unk_6 = 0;
+
+				if((int)CVAR_GET_FLOAT("ntf_feature_devmode") > 2)
+					NeoTFTalkEntity(pEntity, (char *)"DEBUG: HUD Target Icon OFF\n");
+			}
+		}
+	}
+
+	// ---- 000effee -- a primed flashgren goes off in hand, or is dropped ----
+	if(EntInfo[idx].FlashGrenPrimed != 0
+	   && (pEntity->v.deadflag
+	       || (EntInfo[idx].FlashGrenPrimed + 4.0) <= gpGlobals->time))
+	{
+		UTIL_MakeVectors(pEntity->v.v_angle);
+
+		edict_t *pFlash = CREATE_NAMED_ENTITY(MAKE_STRING("info_target"));
+
+		// 000f0099 dereferences the new edict without checking it; guard it.
+		if(pFlash)
+		{
+			m_DispatchSpawn(pFlash);
+
+			pFlash->v.origin = pEntity->v.origin;
+			pFlash->v.owner  = pEntity;
+			pFlash->v.angles = Vector(0, pEntity->v.v_angle.y, 0);
+
+			if(pEntity->v.deadflag)
+			{
+				pFlash->v.velocity = Vector(0, 0, 32);
+				NeoTFLogCommand(pEntity, (char *)"ntf_dropped_flashgren");
+			}
+			else
+			{
+				// 000f0175: the binary builds this vector into stack slots and
+				// then never stores it -- unlike the deadflag path above there
+				// is no write to pFlash->v.velocity anywhere between 000f0175
+				// and 000f0230, so a live thrower's gren is dropped at rest.
+				// Reproduced as written; the store really is absent in 1.9.
+				Vector vecThrow = pEntity->v.velocity
+				                + gpGlobals->v_forward * 400
+				                + Vector(0, 0, 32);
+				(void)vecThrow;
+			}
+
+			pFlash->v.takedamage = DAMAGE_NO;
+			pFlash->v.health     = 1;
+			pFlash->v.movetype   = MOVETYPE_BOUNCE;
+			pFlash->v.nextthink  = gpGlobals->time;
+			pFlash->v.gravity    = 0.5;
+			pFlash->v.friction   = 0.80000001f;
+			pFlash->v.solid      = SOLID_BBOX;
+
+			SET_MODEL(pFlash, "models/conc_grenade.mdl");
+			UTIL_SetSize(VARS(pFlash), Vector(0, 0, 0), Vector(0, 0, 0));
+			pFlash->v.classname = MAKE_STRING("ntf_flashgren");
+
+			EntTimes[ENTINDEX(pFlash)].FlashDetonateTime =
+				EntInfo[idx].FlashGrenPrimed + 4.0;
+			EntInfo[idx].FlashGrenPrimed = 0;
+
+			MESSAGE_BEGIN(MSG_ONE, ntfMsgIdStatusIcon, NULL, pEntity);
+				WRITE_BYTE(0);
+				WRITE_CHAR(100);
+				WRITE_CHAR(95);
+				WRITE_STRING("concussiongrenade");
+				WRITE_BYTE(0);
+				WRITE_BYTE(255);
+				WRITE_BYTE(0);
+			MESSAGE_END();
+		}
+	}
+
+	// ---- 000f03e9 -- one-shot flashgren ammo publish for the sniper -------
+	if((Features & FEAT_FLASHGREN)
+	   && pEntity->v.playerclass == CLASS_SNIPER
+	   && !EntBool[idx].unk_13)
+	{
+		int iAmmo = (int)NTF_SetCvarLimits("ntf_flashgren_ammo", 0.0, 4.0);
+
+		iAmmo -= EntInfo[idx].UsedFlashGren;
+		if(iAmmo < 0)
+			iAmmo = 0;
+
+		// CurrAmmo[idx][33] is the live secondary count, [37] its backup.
+		int iPrev = CurrAmmo[idx][33];
+		CurrAmmo[idx][37] = iPrev;
+		CurrAmmo[idx][33] = iAmmo;
+
+		MESSAGE_BEGIN(MSG_ONE, ntfMsgIdSecAmmoVal, NULL, pEntity);
+			WRITE_BYTE(1);
+			WRITE_BYTE(iAmmo);
+		MESSAGE_END();
+
+		EntBool[idx].unk_13 = 1;
+	}
+
+	// ---- 000f0548 -- the status bar --------------------------------------
+	if(Features & FEAT_STATUSBAR)
+	{
+		if(gpGlobals->time > EntTimes[idx].unk_52)
+		{
+			NeoTFUpdateStatusBar(pEntity);
+			EntTimes[idx].unk_52 = gpGlobals->time + 0.5;
+		}
+
+		unsigned char *pMGFlag = (unsigned char *)&EntInfo[idx].MGFlags;
+
+		if(pMGFlag[1] && gpGlobals->time > EntTimes[idx].LastStatusBar)
+		{
+			if(EntInfo[idx].UsedMultigun)
+			{
+				pMGFlag[0] = 1;
+			}
+			else
+			{
+				NeoTFSendStatusBarText(pEntity, (char *)"", 0, -1);
+				NeoTFSendStatusBarText(pEntity, (char *)"", 0, 2);
+				pMGFlag[1] = 0;
+			}
+		}
+	}
 
 	return 0;
 }
