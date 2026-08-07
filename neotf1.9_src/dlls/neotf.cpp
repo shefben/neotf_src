@@ -45,6 +45,15 @@ int   UTIL_GetArmorClass(edict_t *pEntity);
 int   NeoTFPyroHudTarget(edict_t *pEntity);
 void  NeoTFMedicHeal(edict_t *pEntity);
 void  NeoTFUpdateStatusBar(edict_t *pEntity);
+bool  NeoTFIsAlly(int iTeamA, int iTeamB);
+char *NeoTFLlamaPortUsage(void);
+void  NeoTFMakeCivilian(edict_t *pEntity);
+void  NeoTFLlamaRestore(edict_t *pEntity, bool bKill);
+void  NeoTFDisplayRemoteAmmo(edict_t *pEntity, int iAircraft);
+void  UTIL_HostSay(edict_t *pEntity, int iTeamOnly, char *pszMessage);
+void  NeoTFExecClientCommand(edict_t *pEntity, char *pszCmd);
+void  NeoTFKillThisPlayer(edict_t *pEntity, int iType);
+extern int gmsgSayText;   // util.cpp
 int   NeoTFPrintMGHealth(edict_t *pEntity, bool bConsole);
 bool  NeoTFIsMultigun(edict_t *pEntity);
 float NeoTFGetEntityHealthPercent(float flHealth, int iMax);
@@ -516,123 +525,6 @@ int NeoTFDispatchKeyValue(edict_t *pEntity, KeyValueData *pkvd)
     return 0;
 }
 
-int NeoTFDispatchThink(edict_t *pEntity)
-{
-	if(FStrEq(STRING(pEntity->v.classname), "ntf_flashgren"))
-    {
-    	NeoTFFlashThink(pEntity);
-        return 1;
-    }
-
-    // 1.9: NeoTFDispatchThink @ 000f137c dispatches "ntf_admincam" to
-    // NeoTFAdminCamThink (string push at 000f204f, call at 000f2065).
-    if(FStrEq(STRING(pEntity->v.classname), "ntf_admincam"))
-    {
-    	return NeoTFAdminCamThink(pEntity);
-    }
-
-    if(FStrEq(STRING(pEntity->v.classname), "ntf_amlauncher"))
-    {
-    	return NeoTFAntiMissileLauncherThink(pEntity);
-    }
-
-    if(FStrEq(STRING(pEntity->v.classname), "ntf_amm"))
-    {
-    	return NeoTFAMMThink(pEntity);
-    }
-
-    if(FStrEq(STRING(pEntity->v.classname), "ntf_multigun"))
-    {
-    	return NeoTFMultigunThink(pEntity);
-    }
-
-    if(FStrEq(STRING(pEntity->v.classname), "ntf_flamegun"))
-    {
-    	return NeoTFFlamegunThink(pEntity);
-    }
-
-    if(FStrEq(STRING(pEntity->v.classname), "ntf_teslacoil"))
-    {
-    	return NeoTFTeslaCoilThink(pEntity);
-    }
-
-    if(FStrEq(STRING(pEntity->v.classname), "ntf_meddisp"))
-    {
-    	return NeoTFMedDispThink(pEntity);
-    }
-
-    if(FStrEq(STRING(pEntity->v.classname), "ntf_airstrike"))
-    {
-    	return NeoTFAirStrikeThink(pEntity);
-    }
-
-    if(FStrEq(STRING(pEntity->v.classname), "ntf_airstrike_missile"))
-    {
-    	return NeoTFAirStrikeMissileThink(pEntity);
-    }
-
-    if(FStrEq(STRING(pEntity->v.classname), "ntf_grenlauncher"))
-    {
-    	return NeoTFGrenLaunchThink(pEntity);
-    }
-
-    if(FStrEq(STRING(pEntity->v.classname), "ntf_rocklauncher"))
-    {
-    	return NeoTFRockLaunchThink(pEntity);
-    }
-
-    if(FStrEq(STRING(pEntity->v.classname), "ntf_lrlauncher"))
-    {
-    	return NeoTFLRLaunchThink(pEntity);
-    }
-
-    if(FStrEq(STRING(pEntity->v.classname), "ntf_camera"))
-    {
-    	// Set camera's angles to sentry's
-    	if(FStrEq(STRING(pEntity->v.euser1->v.classname), "building_sentrygun"))
-        {
-	    	pEntity->v.angles.x = 230 + (pEntity->v.euser1->v.controller[1]); //*360)/256;
-	        pEntity->v.angles.y = pEntity->v.euser1->v.angles.y + (pEntity->v.euser1->v.controller[0]*360)/256;
-	        pEntity->v.angles.z = 0;
-            pEntity->v.origin = pEntity->v.euser1->v.origin + Vector(0, 0, 16);
-            pEntity->v.velocity = pEntity->v.euser1->v.velocity;
-           	if (pEntity->v.angles.y >= 360)
-				pEntity->v.angles.y -= 360;
-			if (pEntity->v.angles.y < 0)
-				pEntity->v.angles.y += 360;
-
-        }
-
-        pEntity->v.nextthink = gpGlobals->time + 0.1;
-        return 1;
-    }
-    //For the fake player death method
-    /*
-    if(FStrEq(STRING(pEntity->v.classname), "ntf_body"))
-    {
-    	if((pEntity->v.fuser1) && (gpGlobals->time >= pEntity->v.fuser1))
-        	pEntity->v.flags |= FL_KILLME;
-        return 0;
-    }
-    */
-
-    if(FStrEq(STRING(pEntity->v.classname), "ntf_laserrocket"))
-    {
-    	if(pEntity->v.euser1->free) return 0;
-        if((pEntity->v.origin - pEntity->v.euser1->v.origin).Length() < 64) return 0;
-    	pEntity->v.velocity = pEntity->v.velocity * 0.85 + (pEntity->v.euser1->v.origin - pEntity->v.origin).Normalize() * 128;
-        if(pEntity->v.velocity.Length() > 1600)
-        	pEntity->v.velocity = 1600 * pEntity->v.velocity.Normalize();
-        pEntity->v.nextthink = gpGlobals->time + 0.1;
-
-        // Only let it think when it should blow up
-        if(pEntity->v.fuser1 < gpGlobals->time)
-        	return 0;
-        else
-        	return 1;
-    }
-	return 0;
-}
 
 // NeoTF 1.9: NeoTFFlashThink now lives in ntf_specials.cpp -- the 1.9 body is a
 // rewrite rather than a patched 1.1 body. Prototype in ntf_specials.h.
@@ -731,240 +623,6 @@ int NeoTFDispatchBlocked(edict_t *pEntity, edict_t *pOther)
 }
 
 
-int NeoTFClientCommand(edict_t *pEntity)
-{
-	CBaseEntity *pCEntity;
-    Vector tVector1, tVector2, tVector3;
-    TraceResult tr;
-    int counter;
-
-    // Log commands to console if in dev mode
-    if(Features & FEAT_DEVMODE)
-    	ALERT(at_console, "{NeoTF}<%s><%d>:<%s><%s>\n", STRING(pEntity->v.netname), ENTINDEX(pEntity), Cmd_Argv(0), Cmd_Args());
-
-    pCEntity = CBaseEntity::Instance(pEntity);
-
-    if(FStrEq(STRING(pEntity->v.netname),"") || (!FStrEq(STRING(pEntity->v.classname),"player")))
-		return 0;
-
-    if(Features & FEAT_SPYCHAT) NeoTFSpyChat(pEntity);
-    if(Features & FEAT_RADAR) NeoTFRadar(pEntity);
-    if(Features & FEAT_GLYPHS) NeoTFGlyph(pEntity);
-    if(Features & FEAT_FLASHGREN) NeoTFFlashGren(pEntity);
-    if((Features & FEAT_SGCAMERA) && pEntity->v.playerclass == CLASS_ENGINEER) NeoTFSGCamera(pEntity);
-    if((Features & FEAT_LASERROCKET) && pEntity->v.playerclass == CLASS_SNIPER) NeoTFLaserRocket(pEntity);
-//    if((Features & FEAT_AQUASPY) && pEntity->v.playerclass == CLASS_SPY) NeoTFAquaSpy(pEntity);
-    if((Features & FEAT_ANTIMISSILE) && pEntity->v.playerclass == CLASS_SNIPER) NeoTFAntiMissile(pEntity);
-    if((Features & FEAT_MULTIGUN) && pEntity->v.playerclass == CLASS_ENGINEER) NeoTFMultigunBuild(pEntity);
-    if((Features & FEAT_AIRSTRIKE) && ((pEntity->v.playerclass == CLASS_SCOUT) || (pEntity->v.playerclass == CLASS_SPY))) NeoTFCallAirStrike(pEntity);
-    if(Features & FEAT_LOCATION)
-    	if(NeoTFLocation(pEntity))
-        	return 1;
-
-    // -----------------------------------------------------------------------
-    // 1.9 admin wiring. NeoTFClientCommand @ 000f6648 is a 39 KB rewrite that
-    // has not been ported wholesale, so these three entry points are spliced
-    // into the 1.1 body. The gating below is read from the binary, not guessed:
-    //
-    //   000f7612  CVAR_GET_FLOAT("ntf_feature_hlmp3") != 0
-    //             -> NTF_GetHLmp3(pEntity)      (not ported yet)
-    //             -> NTF_MP3Playlist(pEntity)   @ 000f7669
-    //   000f76fe  cmp Features,0 / jge  ==  signed bit 31  ==  FEAT_ADMIN
-    //             -> NeoTFRemoteDeployElvis(pEntity)  (not ported yet)
-    //             -> NeoTF_AdminCommands(pEntity)     @ 000f771a
-    //
-    // NeoTF_AdminCamCommand is the "neotf_admincam"/"togglecam" block from
-    // deeper in the same function (strings at 000ff9ee / 000ffb7f). It carries
-    // its own NeoTFIsAuthorized(AUTH_LLAMACTRL) check, so it is safe here.
-    // Revisit the exact ordering when NeoTFClientCommand is ported properly.
-    // -----------------------------------------------------------------------
-    // "ntf_impulse" @ 000f67df is the earliest command word in the 1.9 body --
-    // offset +0x197, before the caged trap and before the mp3 block. It has no
-    // gate and no early-out. Lifted into ntf_admin.cpp.
-    NeoTF_ImpulseCommand(pEntity);
-
-    if(CVAR_GET_FLOAT("ntf_feature_hlmp3"))
-    {
-    	// NTF_GetHLmp3 @ 00115be0 is called first, at 000f765d, and returns
-    	// void -- it is not an early-out, so the playlist check still runs.
-    	NTF_GetHLmp3(pEntity);
-    	if(NTF_MP3Playlist(pEntity))
-        	return 1;
-    }
-
-    // The caged-player trap. This has to run before any of the ~45 command
-    // words it lists reaches its real handler, which is where the binary puts
-    // it too (pseudo lines 1035..1175, gated on EntTimes[].LlamaTime != 0).
-    if(NeoTF_CagedCommandKill(pEntity))
-        return 1;
-
-    // menuselect. TWO blocks in the binary: the per-class one at 000f68d0
-    // gated on EntBool.MenuA, the admincam one at 000f6ff0 gated on MenuB.
-    // Class first, matching the binary's order.
-    if(NeoTF_ClassMenuSelect(pEntity))
-        return 1;
-    if(NeoTF_AdminCamMenuSelect(pEntity))
-        return 1;
-
-    // "say"/"say_team" gag check @ 000f71cd, immediately after the admincam
-    // menuselect block in the binary. A gagged player's chat is swallowed:
-    // 000f7235 loads eax=1 before the epilogue, so NeoTFClientCommand returns
-    // 1 and TFC never sees the command.
-    if(NeoTF_SayGagCheck(pEntity))
-        return 1;
-
-    // The message commands sit OUTSIDE the FEAT_ADMIN gate in the binary --
-    // they are at 000F8BE4, well before the 000f76fe admin test -- because
-    // every player can read and reply to messages left for them.
-    if(NeoTF_AdminMsgCommand(pEntity))
-        return 1;
-
-    // NeoTFTogglemenu @ 000ba60c sits immediately before the FEAT_ADMIN test
-    // in the binary, under its own Features2 gate. It returns void -- it is
-    // not an early-out -- so the admin block still runs after it.
-    if(Features2 & FEAT2_TOGGLEMENU)
-    	NeoTFTogglemenu(pEntity);
-
-    if(Features & FEAT_ADMIN)
-    {
-    	// TODO(1.9 port): NeoTFRemoteDeployElvis(pEntity) precedes this at 000f770e.
-    	//   Owned by the specials agent (remotes/apache/osprey/hellfire group).
-    	if(NeoTF_AdminCommands(pEntity))
-        	return 1;
-    	if(NeoTF_AdminCvarCommand(pEntity))
-        	return 1;
-    	if(NeoTF_AdminCamCommand(pEntity))
-        	return 1;
-    }
-
-    // Stop players using gren1 when flash is primed
-    // We should also stop use of flash when gren1 is primed but that's too much work and would be unreliable
-    if(EntInfo[ENTINDEX(pEntity)].FlashGrenPrimed)
-    {
-    	if(FStrEq(Cmd_Argv(0), "+gren1") || FStrEq(Cmd_Argv(0), "primeone") || FStrEq(Cmd_Argv(0), "-gren1"))
-        	return 1;
-    }
-
-    if(FStrEq(Cmd_Argv(0), "entinfo") && (Features & FEAT_DEVMODE))
-    {
-    	char tString[8192];
-        CBaseEntity *pCMe;
-        pCMe = CBaseEntity::Instance(pEntity);
-    	pCEntity = NULL;
-    	while(pCEntity = UTIL_FindEntityByClassname(pCEntity, Cmd_Argv(1)))
-        {
-        	sprintf(tString, "{NeoTF} <%s ent index: %d> <owner ent index: %d> <controller: %d/%d/%d/%d>\n", STRING(pCEntity->pev->classname), ENTINDEX(ENT(pCEntity->pev)), pCEntity->pev->owner ? ENTINDEX(pCEntity->pev->owner) : -1, pCEntity->pev->controller[0], pCEntity->pev->controller[1], pCEntity->pev->controller[2], pCEntity->pev->controller[3]);
-            pCMe->PrintTalk(tString);
-            sprintf(tString, "{NeoTF} <iuser: %d/%d/%d/%d> <fuser: %f/%f/%f/%f>\n", pCEntity->pev->iuser1, pCEntity->pev->iuser2, pCEntity->pev->iuser3, pCEntity->pev->iuser4, pCEntity->pev->fuser1, pCEntity->pev->fuser2, pCEntity->pev->fuser3, pCEntity->pev->fuser4);
-            pCMe->PrintTalk(tString);
-            sprintf(tString, "{NeoTF} <euser: %d/%d/%d/%d> <chain: %d>\n", pCEntity->pev->euser1 ? ENTINDEX(pCEntity->pev->euser1) : -1, pCEntity->pev->euser2 ? ENTINDEX(pCEntity->pev->euser2) : -1, pCEntity->pev->euser3 ? ENTINDEX(pCEntity->pev->euser3) : -1, pCEntity->pev->euser4 ? ENTINDEX(pCEntity->pev->euser4) : -1, pCEntity->pev->chain ? ENTINDEX(pCEntity->pev->chain) : -1);
-            pCMe->PrintTalk(tString);
-            sprintf(tString, "{NeoTF} <team: %d> <colormap: %d> <health: %f> <dmg: %f> <armorvalue: %f>\n", pCEntity->pev->team, pCEntity->pev->colormap, pCEntity->pev->health, pCEntity->pev->dmg, pCEntity->pev->armorvalue);
-            pCMe->PrintTalk(tString);
-            sprintf(tString, "{NeoTF} <angles: (%f, %f, %f)> <origin: (%f, %f, %f)>\n", pCEntity->pev->angles.x, pCEntity->pev->angles.y, pCEntity->pev->angles.z, pCEntity->pev->origin.x, pCEntity->pev->origin.y, pCEntity->pev->origin.z);
-            pCMe->PrintTalk(tString);
-            sprintf(tString, "{NeoTF} <model: %s> <skin: %d> <sequence: %d>\n", STRING(pCEntity->pev->model), pCEntity->pev->skin, pCEntity->pev->sequence);
-            pCMe->PrintTalk(tString);
-		}
-    }
-
-    /*
-    if(FStrEq(Cmd_Argv(0), "dome30"))
-    {
-    	//CBaseEntity *pCPlayer;
-        //pCPlayer = CBaseEntity::Instance(pEntity);
-        //pCPlayer->AddHealth(NULL, "pants", -30);
-   		MESSAGE_BEGIN( MSG_ONE, REG_USER_MSG("Damage", 12), NULL, pEntity );
-			WRITE_BYTE( 0 );
-			WRITE_BYTE( 30 );
-			WRITE_LONG( 1 );
-			WRITE_COORD( pEntity->v.origin.x + RANDOM_LONG(0,256));
-			WRITE_COORD( pEntity->v.origin.y + RANDOM_LONG(0,256));
-			WRITE_COORD( pEntity->v.origin.z + RANDOM_LONG(0,256));
-		MESSAGE_END();
-
-    }
-    */
-
-    /*
-
-    if(FStrEq(Cmd_Argv(0), "spawnandthink") && !FStrEq(Cmd_Argv(1), ""))
-    {
-    	edict_t *pTemp;
-        static char classname[128];
-        sprintf(classname, "%s", Cmd_Argv(1));
-        pTemp = CREATE_NAMED_ENTITY(MAKE_STRING(classname));
-        pTemp->v.origin = pEntity->v.origin;
-        pTemp->v.angles = pEntity->v.angles;
-        pTemp->v.velocity = Vector(0, 0, 0);
-        DispatchSpawn(pTemp);
-        pTemp->v.nextthink = gpGlobals->time;
-        pTemp->v.classname = MAKE_STRING("info_target");
-    }
-    */
-
-    /*
-    // NOTE: It works! W00T!
-    if(FStrEq(Cmd_Argv(0), "testsky"))
-    {
-    	TraceResult tr;
-        UTIL_TraceLine(pEntity->v.origin, pEntity->v.origin + Vector(0,0,8192), ignore_monsters, pEntity, &tr);
-        if(UTIL_PointContents(tr.vecEndPos) == CONTENTS_SKY)
-        	ALERT(at_console, "> Under sky.\n");
-        else
-        	ALERT(at_console, "> Not under sky.\n");
-    }
-    */
-
-    /*
-    if(FStrEq(Cmd_Argv(0), "testweap"))
-    {
-		MESSAGE_BEGIN( MSG_ONE, REG_USER_MSG("CurWeapon", 3), NULL, pEntity );
-			WRITE_BYTE( 0 );
-			WRITE_BYTE( WEAPON_NONE );
-			WRITE_BYTE( 99 );
-		MESSAGE_END();
-    }
-    */
-
-    if(FStrEq(Cmd_Argv(0), "togglegod") && (Features & FEAT_DEVMODE))
-    {
-    	if(pEntity->v.takedamage == DAMAGE_NO) pEntity->v.takedamage = DAMAGE_AIM;
-        else
-	        if(pEntity->v.takedamage != DAMAGE_NO) pEntity->v.takedamage = DAMAGE_NO;
-    }
-
-    if(FStrEq(Cmd_Argv(0), "toggleclip") && (Features & FEAT_DEVMODE))
-    {
-    	if(pEntity->v.movetype == MOVETYPE_NOCLIP) pEntity->v.movetype = MOVETYPE_WALK;
-        else
-	        if(pEntity->v.movetype != MOVETYPE_NOCLIP) pEntity->v.movetype = MOVETYPE_NOCLIP;
-    }
-
-    if(FStrEq(Cmd_Argv(0), "addarmor") && (Features & FEAT_DEVMODE))
-    {
-    	pEntity->v.armorvalue += 100;
-    }
-
-    /*
-    if(FStrEq(Cmd_Argv(0), "buildteslacoil") && (Features & FEAT_DEVMODE) && Cmd_Argc()>1)
-    {
-    	NeoTFTeslaCoilBuild(pEntity, INDEXENT(atof(Cmd_Argv(1))));
-    }
-
-    if(FStrEq(Cmd_Argv(0), "buildgrenlaunch") && (Features & FEAT_DEVMODE) && Cmd_Argc()>1)
-    {
-    	NeoTFGrenLaunchBuild(pEntity, INDEXENT(atof(Cmd_Argv(1))));
-    }
-
-    if(FStrEq(Cmd_Argv(0), "buildrocklaunch") && (Features & FEAT_DEVMODE) && Cmd_Argc()>1)
-    {
-    	NeoTFRockLaunchBuild(pEntity, INDEXENT(atof(Cmd_Argv(1))));
-    }
-    */
-
-    return 0;
-}
 
 // NeoTFClientPutInServer @ 001000d0 -- per-slot state reset for a joining
 // client, then the player-only waypoint/playervar init.
@@ -6129,4 +5787,160 @@ void NeoTFUpdateStatusBar(edict_t *pEntity)
 		NeoTFSendStatusBarText(pEntity, EntChar[idx], 0, 2);
 		EntTimes[idx].StatusBarB = 1000000000.0;
 	}
+}
+
+// NeoTFIsAlly @ 00112738 -- the (team,team) overload. The edict form above is
+// 001126fc; both exist in the binary.
+bool NeoTFIsAlly(int iTeamA, int iTeamB)
+{
+	if(iTeamA < 0 || iTeamB < 0 || iTeamA > 4 || iTeamB > 4)
+		return false;
+	return ((TeamAlly[iTeamA - 1] >> (iTeamB - 1)) & 1) != 0;
+}
+
+// NeoTFLlamaPortUsage @ 000905b0
+char *NeoTFLlamaPortUsage(void)
+{
+	return "usage: llamaport <player> [cage # <0-4> (default 0)]\n";
+}
+
+// NeoTFMakeCivilian @ 00090dc4 -- demote a connected, non-spectator player to
+// the civilian class and cap him at 50 health / no armour.
+void NeoTFMakeCivilian(edict_t *pEntity)
+{
+	if(NeoTFClientDisconnected(pEntity))
+		return;
+	if(FStrEq(NeoTFGetTeamName(pEntity->v.team), "SPECTATOR"))
+		return;
+	if(!pEntity || !OFFSET(pEntity))
+		return;
+
+	if(pEntity->v.playerclass != 11)
+		pEntity->v.playerclass = 11;          // civilian
+	if(pEntity->v.armorvalue > 0.0)
+		pEntity->v.armorvalue = 0.0;
+	if(pEntity->v.health > 50.0)
+		pEntity->v.health = 50.0;
+}
+
+// NeoTFLlamaRestore @ 00090e80 -- undo the llama state: clear the concussion
+// overlay and fov, optionally reroll the player's class and kill him.
+void NeoTFLlamaRestore(edict_t *pEntity, bool bKill)
+{
+	if(!pEntity || !OFFSET(pEntity))
+		return;
+
+	if(!NeoTFIsPlayerBot(pEntity))
+	{
+		MESSAGE_BEGIN(MSG_ONE, ntfMsgIdConcuss, NULL, pEntity);
+			WRITE_BYTE(0);
+		MESSAGE_END();
+		NeoTFExecClientCommand(pEntity, "fov 0;");
+	}
+	if(bKill)
+	{
+		pEntity->v.playerclass = RANDOM_LONG(1, 9);
+		NeoTFKillThisPlayer(pEntity, 7);
+	}
+	EntTimes[ENTINDEX(pEntity)].LlamaTime = 0.0;
+}
+
+// NeoTFDisplayRemoteAmmo @ 0008da64 -- status-bar line for remaining remotes
+// (iAircraft == 0) or remaining aircraft ammo (iAircraft != 0).
+void NeoTFDisplayRemoteAmmo(edict_t *pEntity, int iAircraft)
+{
+	if(!(Features & FEAT_STATUSBAR))
+		return;
+
+	int idx = ENTINDEX(pEntity);
+	int iLeft;
+	const char *pszFmt;
+	if(iAircraft)
+	{
+		iLeft   = (int)CVAR_GET_FLOAT("ntf_apache_ammo") - EntInfo[idx].RemoteAmmo;
+		pszFmt  = "[Aircraft ammo remaining: %d]\n";
+	}
+	else
+	{
+		iLeft   = (int)CVAR_GET_FLOAT("ntf_max_remotes") - EntInfo[idx].UsedRemotes;
+		pszFmt  = "[Remotes remaining: %d]\n";
+	}
+	if(iLeft < 0)
+		iLeft = 0;
+
+	char s[256];
+	sprintf(s, pszFmt, iLeft);
+	NeoTFSendStatusBarText(pEntity, s, 0, -1);
+}
+
+// UTIL_HostSay @ 0012de20 -- NeoTF's own say / say_team relay. Drops a message
+// with no printable character, prefixes "\002<name>: " (or "(TEAM) "), clamps
+// the whole line to 127 bytes, sends SayText to the audience then the speaker,
+// echoes to the server console and writes the standard log line.
+void UTIL_HostSay(edict_t *pEntity, int iTeamOnly, char *pszMessage)
+{
+	if(!pszMessage)
+		return;
+	// Require at least one printable character.
+	bool bPrintable = false;
+	for(char *p = pszMessage; *p; ++p)
+	{
+		if(isprint((unsigned char)*p))
+		{
+			bPrintable = true;
+			break;
+		}
+	}
+	if(!bPrintable)
+		return;
+
+	char s[256];
+	if(iTeamOnly)
+		sprintf(s, "%c(TEAM) %s: ", 2, STRING(pEntity->v.netname));
+	else
+		sprintf(s, "%c%s: ", 2, STRING(pEntity->v.netname));
+
+	// 126 total minus the prefix is what is left for the message body.
+	int iRoom = 126 - (int)strlen(s);
+	if(iRoom < 0)
+		iRoom = 0;
+	if((int)strlen(pszMessage) > iRoom)
+		pszMessage[iRoom] = 0;
+	strcat(s, pszMessage);
+	strcat(s, "\n");
+
+	if(!gmsgSayText)
+		gmsgSayText = REG_USER_MSG("SayText", -1);
+
+	CBaseEntity *pCFind = NULL;
+	while((pCFind = UTIL_FindEntityByClassname(pCFind, "player")) != NULL)
+	{
+		edict_t *pFind = pCFind->pev->pContainingEntity;
+		if(!pFind || !OFFSET(pFind))
+			break;
+		if(pFind == pEntity)
+			continue;
+		if(iTeamOnly && pFind->v.team != pEntity->v.team)
+			continue;
+		MESSAGE_BEGIN(MSG_ONE, gmsgSayText, NULL, pFind);
+			WRITE_BYTE(ENTINDEX(pEntity));
+			WRITE_STRING(s);
+		MESSAGE_END();
+	}
+
+	MESSAGE_BEGIN(MSG_ONE, gmsgSayText, NULL, pEntity);
+		WRITE_BYTE(ENTINDEX(pEntity));
+		WRITE_STRING(s);
+	MESSAGE_END();
+
+	SERVER_PRINT(s);
+
+	if(gpGlobals->deathmatch != 0.0)
+		UTIL_LogPrintf("\"%s<%i><%u><%s>\" %s \"%s\"\n",
+		               STRING(pEntity->v.netname),
+		               GETPLAYERUSERID(pEntity),
+		               (*g_engfuncs.pfnGetPlayerWONId)(pEntity),
+		               NeoTFGetTeamName(pEntity->v.team),
+		               iTeamOnly ? "say_team" : "say",
+		               s);
 }
