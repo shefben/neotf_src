@@ -3282,3 +3282,27 @@ float NeoTFGetEntityHealthPercent(float flHealth, int iMax)
 	float v = (1000000.0 - flHealth) / (float)(-iMax) * -100.0;
 	return 100.0 - v;
 }
+
+// UTIL_ParametricRocket2 @ 00128bac -- the edict_t* form (the entvars_t* one
+// above is the SDK's). Sets up a parametric flight path: trace 8192u along
+// vecAngles from vecStart, store start/end, and derive impacttime from the
+// distance divided by the current speed.
+void UTIL_ParametricRocket2(edict_t *pEntity, Vector vecStart, Vector vecAngles, edict_t *pIgnore)
+{
+	pEntity->v.startpos = vecStart;
+
+	UTIL_MakeVectors(vecAngles);
+	Vector vecEnd = pEntity->v.startpos + gpGlobals->v_forward * 8192.0;
+
+	TraceResult tr;
+	UTIL_TraceLine(pEntity->v.startpos, vecEnd, ignore_monsters, pIgnore, &tr);
+	pEntity->v.endpos = tr.vecEndPos;
+
+	float flSpeed  = pEntity->v.velocity.Length();
+	float flTravel = 0.0;
+	if(flSpeed > 0.0)
+		flTravel = (pEntity->v.endpos - pEntity->v.startpos).Length() / flSpeed;
+
+	pEntity->v.starttime  = gpGlobals->time;
+	pEntity->v.impacttime = gpGlobals->time + flTravel;
+}
