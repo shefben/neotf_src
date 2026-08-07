@@ -38,6 +38,11 @@
 #define ntf_strnicmp strncasecmp
 #endif
 
+// NTF_GetDecalIndex @ 00113a44 (NTF_GetDecalIndex__Fi) lives in ntf_misc.cpp and
+// has no header of its own; 1.9 routes every decal index through it instead of
+// reading gDecals[].index directly (see 001293FC, 0012957E).
+extern int NTF_GetDecalIndex( int iDecal );
+
 //
 // Moved here verbatim from the pre-Steam ../engine/studio.h, where it sat
 // outside the include guard as a definition. Declared in util.h; see the note
@@ -1498,37 +1503,44 @@ void UTIL_BloodStream( const Vector &origin, const Vector &direction, int color,
 	MESSAGE_END();
 }				
 
+//=============================================================================
+//  UTIL_BloodDrips @ 0012c74c  (UTIL_BloodDrips__FRC6VectorT0ii)
+//
+//  1.9 dropped every stock gate (UTIL_ShouldShowBlood / DONT_BLEED / amount==0 /
+//  g_Language / IsMultiplayer) -- the doubling at 0012c75b is unconditional --
+//  and resolves both sprite indices INLINE with pfnPrecacheModel (0012c780,
+//  0012c792) rather than reading g_sModelIndexBloodSpray / g_sModelIndexBloodDrop,
+//  which no NeoTF symbol ever assigns.  `direction` is accepted and unused.
+//  The negative clamp at 0012c76c snaps to 1, not 0.
+//=============================================================================
 void UTIL_BloodDrips( const Vector &origin, const Vector &direction, int color, int amount )
 {
-	if ( !UTIL_ShouldShowBlood( color ) )
-		return;
+	int iSprayIndex;
+	int iDropIndex;
 
-	if ( color == DONT_BLEED || amount == 0 )
-		return;
-
-	if ( g_Language == LANGUAGE_GERMAN && color == BLOOD_COLOR_RED )
-		color = 0;
-
-	if ( g_pGameRules->IsMultiplayer() )
-	{
-		// scale up blood effect in multiplayer for better visibility
-		amount *= 2;
-	}
+	// 0012c75b: unconditional doubling, then clamp high before clamp low.
+	amount *= 2;
 
 	if ( amount > 255 )
 		amount = 255;
+
+	if ( amount < 0 )
+		amount = 1;
+
+	iSprayIndex = PRECACHE_MODEL( "sprites/bloodspray.spr" );	// 0012c780
+	iDropIndex  = PRECACHE_MODEL( "sprites/blood.spr" );		// 0012c792
 
 	MESSAGE_BEGIN( MSG_PVS, SVC_TEMPENTITY, origin );
 		WRITE_BYTE( TE_BLOODSPRITE );
 		WRITE_COORD( origin.x);								// pos
 		WRITE_COORD( origin.y);
 		WRITE_COORD( origin.z);
-		WRITE_SHORT( g_sModelIndexBloodSpray );				// initial sprite model
-		WRITE_SHORT( g_sModelIndexBloodDrop );				// droplet sprite models
+		WRITE_SHORT( iSprayIndex );							// initial sprite model
+		WRITE_SHORT( iDropIndex );							// droplet sprite models
 		WRITE_BYTE( color );								// color index into host_basepal
 		WRITE_BYTE( min( max( 3, amount / 10 ), 16 ) );		// size
 	MESSAGE_END();
-}				
+}
 
 Vector UTIL_RandomBloodVector( void )
 {
@@ -1554,6 +1566,13 @@ void UTIL_BloodDecalTrace( TraceResult *pTrace, int bloodColor )
 }
 
 
+//=============================================================================
+//  UTIL_DecalTrace @ 001293e4  (UTIL_DecalTrace__FP11TraceResulti)
+//
+//  Stock Valve body with two 1.9 edits: the index comes from NTF_GetDecalIndex
+//  (001293fc) instead of gDecals[].index, and a UTIL_IsValidEntity(pTrace->pHit)
+//  gate (00129430) sits between the flFraction test and the BSP-model test.
+//=============================================================================
 void UTIL_DecalTrace( TraceResult *pTrace, int decalNumber )
 {
 	short entityIndex;
@@ -1563,12 +1582,16 @@ void UTIL_DecalTrace( TraceResult *pTrace, int decalNumber )
 	if ( decalNumber < 0 )
 		return;
 
-	index = gDecals[ decalNumber ].index;
+	index = NTF_GetDecalIndex( decalNumber );
 
 	if ( index < 0 )
 		return;
 
 	if (pTrace->flFraction == 1.0)
+		return;
+
+	// 00129430: 1.9 rejects the trace outright unless the hit edict is live.
+	if ( !UTIL_IsValidEntity( pTrace->pHit ) )
 		return;
 
 	// Only decal BSP models
@@ -1651,12 +1674,17 @@ void UTIL_PlayerDecalTrace( TraceResult *pTrace, int playernum, int decalNumber,
 	MESSAGE_END();
 }
 
+//=============================================================================
+//  UTIL_GunshotDecalTrace @ 00129564  (UTIL_GunshotDecalTrace__FP11TraceResulti)
+//
+//  Stock Valve body; the only 1.9 edit is NTF_GetDecalIndex at 0012957e.
+//=============================================================================
 void UTIL_GunshotDecalTrace( TraceResult *pTrace, int decalNumber )
 {
 	if ( decalNumber < 0 )
 		return;
 
-	int index = gDecals[ decalNumber ].index;
+	int index = NTF_GetDecalIndex( decalNumber );
 	if ( index < 0 )
 		return;
 
@@ -3058,6 +3086,38 @@ bool FVisible( const Vector &vecOrigin, edict_t *pEdict )
    {
       return TRUE;  // line of sight is valid.
    }
+}
+
+
+// ===========================================================================
+// FVisible @ 0012a150  (FVisible__FRC6VectorT0b)
+//
+// Point-to-point overload with an explicit "don't care about water" flag; it
+// was missing from the tree entirely. Same shape as the edict form above,
+// except the water mismatch is only fatal when bIgnoreWater is false
+// (0012A1A2 jz straight to the trace, 0012A1A4 cmp arg_8,0 / jz to the false
+// exit) and the ignore entity is the global g_pBodyQueueHead (0012A1B1)
+// rather than a looker.
+//
+// The result test at 0012A1CB is `and ah,44h / xor ah,40h / jnz` -- the
+// NOT-EQUAL form -- so line of sight is established only on an exactly
+// unobstructed trace.
+// ===========================================================================
+bool FVisible( const Vector &vecOrigin, const Vector &vecDest, bool bIgnoreWater )
+{
+   extern edict_t *g_pBodyQueueHead;   // ntf_svcmd.cpp -- no header declares it
+   TraceResult tr;
+
+   int bDestInWater   = (UTIL_PointContents (vecDest)   == CONTENTS_WATER);
+   int bOriginInWater = (UTIL_PointContents (vecOrigin) == CONTENTS_WATER);
+
+   if (bDestInWater != bOriginInWater && !bIgnoreWater)
+      return false;
+
+   UTIL_TraceLine(vecOrigin, vecDest, ignore_monsters, ignore_glass,
+                  g_pBodyQueueHead, &tr);
+
+   return tr.flFraction == 1.0;
 }
 
 

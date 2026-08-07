@@ -124,14 +124,21 @@ C_DLLEXPORT int Meta_Detach(PLUG_LOADTIME now, PL_UNLOAD_REASON reason)
 
 //=============================================================================
 // Metamod engine-function interception, reversed from NeoTF_i486.so 1.9.
-// meta_engfuncs is the full passthrough hook table (every engine call routed
-// through engine.cpp's pfn* wrappers); the only hook with real behaviour is
-// pfnGetPlayerAuthId. The _Post table carries only pfnRegUserMsg_Post.
+// meta_engfuncs routes every engine call through engine.cpp's pfn* wrappers.
+// Those wrappers are NOT passthroughs: pfnWriteString and pfnWriteByte carry
+// real gameplay logic, sixteen more carry the ntf_logengmsg message log, and
+// every one of them supercedes the engine call under Metamod. The _Post table
+// carries only pfnRegUserMsg_Post.
 //=============================================================================
 #include "engine.h"
 
 extern bool mr_meta;                 // meta_api.cpp
-static int  meta_post = 0;           // set while a post-hook re-registers
+extern int  meta_post;               // engine.cpp -- ONE shared global (0014DB40).
+                                     // It was `static` here, so engine.cpp's
+                                     // pfnRegUserMsg saw a different object and
+                                     // its post-hook re-entry branch, the one
+                                     // that latches the message_* ids, was
+                                     // unreachable.
 
 // pfnGetPlayerAuthId @0x11ce44 -- supercede under Metamod, else the real authid.
 const char *pfnGetPlayerAuthId(edict_t *e)
@@ -292,6 +299,10 @@ static void InitMetaEngineFuncs(void)
 	meta_engfuncs.pfnCvar_DirectSet = pfnCvar_DirectSet;
 	meta_engfuncs.pfnForceUnmodified = pfnForceUnmodified;
 	meta_engfuncs.pfnGetPlayerStats = pfnGetPlayerStats;
+	// Two slots the port had no wrapper for at all, so Metamod never routed
+	// them (engine.cpp 0011D53C / 0011D574).
+	meta_engfuncs.pfnVoice_GetClientListening = pfnVoice_GetClientListening;
+	meta_engfuncs.pfnVoice_SetClientListening = pfnVoice_SetClientListening;
 	meta_engfuncs.pfnGetPlayerAuthId = pfnGetPlayerAuthId;
 	meta_engfuncs_post.pfnRegUserMsg = pfnRegUserMsg_Post;
 }

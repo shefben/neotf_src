@@ -716,89 +716,164 @@ void NeoTFFlashGren(edict_t *pEntity)
 }
 
 // ---------------------------------------------------------------------------
-// NeoTFFlashThink @ 001057b0
+// NeoTFFlashThink @ 001057b0  (NeoTFFlashThink__FP7edict_s)
 //
-// 1.9 body. REPLACES the 1.1 body from neotf.cpp. The deadline now comes from
-// EntTimes[grenade].FlashDetonateTime; on detonation 1.9 additionally draws a
-// TE_BEAMCYLINDER shockwave to each affected client and a TE_SPRITE flash at
-// the grenade, and logs the hit.
+// 1.9 body, re-read from the disassembly. REPLACES the 1.1 body from neotf.cpp.
+// Three exits, not two:
+//
+//   deadline not reached       -> damp velocity, re-think        (00105d33)
+//   deadline reached, and the
+//   grenade sits in a respawn  -> xflare burst + log, NO think   (0010580f)
+//   deadline reached otherwise -> flash every visible player     (00105910)
+//
+// Points where this differs from the previous reconstruction, each cited:
+//
+//   * UTIL_IsInRespawn(pEntity, 512) is called unconditionally at 001057c5,
+//     BEFORE the deadline test, and selects the fizzle arm at 00105805.
+//   * The TE_SPRITE "sprites/xflare1.spr" burst belongs to the fizzle arm
+//     (0010583d), not to the end of the normal detonation -- the normal path
+//     emits no sprite at all.
+//   * The fizzle arm returns without touching nextthink (00105909 jumps to the
+//     epilogue at 00105d9e).
+//   * The TE_BEAMCYLINDER shockwave has its OWN range window, and it is not the
+//     flash's 512: 001059da compares the truncated distance against the 8-byte
+//     double 384.0 at .rodata 00144aa0 with `and ah,5` (>=, not >), and
+//     001059eb rejects anything past 2047. The same 384.0 is the cylinder's
+//     height at 00105a90 -- the previous body used FLASHGREN_RANGE there.
+//   * The blind test is a separate, second sqrt against the float 512.0 at
+//     00144aa8 with `and ah,45 / cmp ah,1` (strictly <), 00105bfa.
+//   * There is a "SPECTATOR" team-name arm at 00105c3d that was missing.
+//   * The ally bit is TeamAlly[owner-1] >> (victim-1), 00105c66 -- the previous
+//     body shifted by victim, off by one.
+//   * The fade is UTIL_ScreenFade(victim, (255,255,255), 4.0, 2.0, 255, 0) at
+//     00105cd1, not CBaseEntity::ScreenFade with 5/3.
+//   * The not-yet arm damps velocity ONCE under an OR of FL_ONGROUND and
+//     waterlevel (00105d33/00105d3c both reach the single fmul at 00105d45),
+//     not twice under two separate ifs.
 // ---------------------------------------------------------------------------
 void NeoTFFlashThink(edict_t *pEntity)
 {
-	CBaseEntity *pCEntity;
-	edict_t *pVictim;
-	int i;
+	CBaseEntity *pCVictim;
+	edict_t     *pVictim;
+	edict_t     *pOwner;
+	bool         bInRespawn;
+	bool         bSelf;
+	bool         bFlash;
+	bool         bGone;
+	int          i;
+	int          iDist;
+	int          iSprite;
 
-	if(gpGlobals->time >= EntTimes[ENTINDEX(pEntity)].FlashDetonateTime)
+	// 001057c5 -- evaluated once, before the deadline test.
+	bInRespawn = UTIL_IsInRespawn(pEntity, 512);
+
+	// 001057ed: and ah,45 / dec ah / cmp ah,40 / jnb  ==  deadline > time
+	if(EntTimes[ENTINDEX(pEntity)].FlashDetonateTime > gpGlobals->time)
 	{
-		EMIT_SOUND_DYN2(pEntity, CHAN_VOICE, "debris/beamstart15.wav", 1.0, 0.8, 0, 100);
+		// ---- still cooking --------------------------------------- 00105d33
+		if((pEntity->v.flags & FL_ONGROUND) || pEntity->v.waterlevel)
+			pEntity->v.velocity = pEntity->v.velocity * 0.5;
 
-		for(i = 1; i <= gpGlobals->maxClients; i++)
-		{
-			pCEntity = UTIL_PlayerByIndex(i);
-			if(pCEntity == NULL)
-				continue;
+		pEntity->v.nextthink = gpGlobals->time + 0.1;
+		return;
+	}
 
-			pVictim = pCEntity->pev->pContainingEntity;
-
-			if(FVisible(pEntity->v.origin, pVictim)
-			   && ((pEntity->v.origin - pCEntity->pev->origin).Length() < FLASHGREN_RANGE)
-			   && ((ENTINDEX(pVictim) == ENTINDEX(pEntity->v.owner))
-			       || (pCEntity->pev->team != pEntity->v.owner->v.team
-			           && !(TeamAlly[pEntity->v.owner->v.team - 1] & (1 << pCEntity->pev->team)))
-			       || CVAR_GET_FLOAT("ntf_flashgren_hurt_team")))
-			{
-				MESSAGE_BEGIN(MSG_ONE, SVC_TEMPENTITY, NULL, pVictim);
-					WRITE_BYTE(TE_BEAMCYLINDER);
-					WRITE_COORD(pEntity->v.origin.x);
-					WRITE_COORD(pEntity->v.origin.y);
-					WRITE_COORD(pEntity->v.origin.z);
-					WRITE_COORD(pEntity->v.origin.x);
-					WRITE_COORD(pEntity->v.origin.y);
-					WRITE_COORD(pEntity->v.origin.z + FLASHGREN_RANGE);
-					WRITE_SHORT(precached_models[0]);
-					WRITE_BYTE(0);			// start frame
-					WRITE_BYTE(0);			// frame rate
-					WRITE_BYTE(5);			// life
-					WRITE_BYTE(128);		// width
-					WRITE_BYTE(0);			// noise
-					WRITE_BYTE(255);
-					WRITE_BYTE(255);
-					WRITE_BYTE(255);
-					WRITE_BYTE(196);		// brightness
-					WRITE_BYTE(0);			// speed
-				MESSAGE_END();
-
-				// always fade fully to white -- 1.1 already commented that the
-				// distance-scaled alpha "wasn't powerful enough"
-				pCEntity->ScreenFade(Vector(255, 255, 255), 255, 5, 3, FFADE_IN);
-
-				if(ENTINDEX(pVictim) == ENTINDEX(pEntity->v.owner))
-					NeoTFLogCommand(pEntity->v.owner, "ntf_flashgren_against_self");
-				else
-					NeoTFLogTriggerCommand(pEntity->v.owner, "ntf_flashgren", pVictim);
-			}
-		}
+	if(bInRespawn)
+	{
+		// ---- fizzled inside a respawn ---------------------------- 0010580f
+		iSprite = PRECACHE_MODEL("sprites/xflare1.spr");
 
 		MESSAGE_BEGIN(MSG_PVS, SVC_TEMPENTITY, pEntity->v.origin);
 			WRITE_BYTE(TE_SPRITE);
 			WRITE_COORD(pEntity->v.origin.x);
 			WRITE_COORD(pEntity->v.origin.y);
 			WRITE_COORD(pEntity->v.origin.z);
-			WRITE_SHORT(precached_models[0]);
+			WRITE_SHORT(iSprite);
 			WRITE_BYTE(3);				// scale
 			WRITE_BYTE(255);			// brightness
 		MESSAGE_END();
 
+		pOwner = pEntity->v.owner;
+		bGone = false;
+		if(!pOwner || !OFFSET(pOwner))
+			bGone = true;
+
+		// 001058f3 -- the owner is passed as BOTH the actor and the target.
+		if(!bGone && !pOwner->free)
+			NeoTFLogTriggerCommand(pOwner, "ntf_respawn_destroyed_flashgren", pOwner);
+
 		pEntity->v.flags |= FL_KILLME;
+		return;					// 00105909 -> epilogue, nextthink untouched
 	}
-	else
+
+	// ---- detonation ---------------------------------------------- 00105910
+	EMIT_SOUND_DYN2(pEntity, CHAN_VOICE, "debris/beamstart15.wav", 1.0, 0.8, 0, 100);
+
+	for(i = 1; i <= gpGlobals->maxClients; i++)
 	{
-		if(pEntity->v.flags & FL_ONGROUND)
-			pEntity->v.velocity = pEntity->v.velocity * 0.5;
-		if(pEntity->v.waterlevel)
-			pEntity->v.velocity = pEntity->v.velocity * 0.5;
+		pCVictim = UTIL_PlayerByIndex(i);
+		if(pCVictim == NULL)
+			continue;
+
+		pVictim = pCVictim->pev->pContainingEntity;
+
+		// shockwave window: 384 .. 2047, on the truncated distance
+		iDist = (int)(pEntity->v.origin - pCVictim->pev->origin).Length();
+		if(iDist >= 384.0 && iDist <= 2047)
+		{
+			MESSAGE_BEGIN(MSG_ONE, SVC_TEMPENTITY, NULL, pVictim);
+				WRITE_BYTE(TE_BEAMCYLINDER);
+				WRITE_COORD(pEntity->v.origin.x);
+				WRITE_COORD(pEntity->v.origin.y);
+				WRITE_COORD(pEntity->v.origin.z);
+				WRITE_COORD(pEntity->v.origin.x);
+				WRITE_COORD(pEntity->v.origin.y);
+				WRITE_COORD(pEntity->v.origin.z + 384.0);
+				WRITE_SHORT(precached_models[0]);
+				WRITE_BYTE(0);			// start frame
+				WRITE_BYTE(0);			// frame rate
+				WRITE_BYTE(5);			// life
+				WRITE_BYTE(128);		// width
+				WRITE_BYTE(0);			// noise
+				WRITE_BYTE(255);
+				WRITE_BYTE(255);
+				WRITE_BYTE(255);
+				WRITE_BYTE(196);		// brightness
+				WRITE_BYTE(0);			// speed
+			MESSAGE_END();
+		}
+
+		bSelf = (ENTINDEX(pVictim) == ENTINDEX(pEntity->v.owner));	// 00105b8e
+
+		bFlash = false;
+		if(FVisible(pEntity->v.origin, pVictim)
+		   && (pEntity->v.origin - pCVictim->pev->origin).Length() < 512.0)
+		{
+			if(bSelf)
+				bFlash = true;
+			else if(pCVictim->pev->team != pEntity->v.owner->v.team
+			        && strcmp(NeoTFGetTeamName(pCVictim->pev->team), "SPECTATOR") != 0
+			        && !((TeamAlly[pEntity->v.owner->v.team - 1]
+			              >> (pCVictim->pev->team - 1)) & 1))
+				bFlash = true;
+			else if(CVAR_GET_FLOAT("ntf_flashgren_hurt_team") != 0)
+				bFlash = true;
+		}
+
+		if(bFlash)
+		{
+			// 00105cd1 -- always a full white fade; 1.1 already commented that
+			// the distance-scaled alpha "wasn't powerful enough"
+			UTIL_ScreenFade(pCVictim, Vector(255, 255, 255), 4.0, 2.0, 255, 0);
+
+			if(bSelf)
+				NeoTFLogCommand(pEntity->v.owner, "ntf_flashgren_against_self");
+			else
+				NeoTFLogTriggerCommand(pEntity->v.owner, "ntf_flashgren", pVictim);
+		}
 	}
+
+	pEntity->v.flags |= FL_KILLME;
 	pEntity->v.nextthink = gpGlobals->time + 0.1;
 }
 
@@ -6254,13 +6329,27 @@ bool NeoTFAntiGrenHealThink(edict_t *pEntity)
 			}
 			else if(EntBool[ENTINDEX(pVictim)].AntiGrenHeal)
 			{
-				// DEAD BRANCH in the shipped binary, reproduced as-is.
-				// EntBool[].AntiGrenHeal (+16) has exactly six references in the
-				// whole .so: this read at 00094372, two reads in pfnWriteString,
-				// and three writes -- all three of which store ZERO
-				// (NeoTFClientPutInServer 00100D8D, NeoTFDispatchSpawn 00101A09,
-				// NeoTFClientDisConnect 00102BBE). Nothing ever sets it, so the
-				// leg-damage cure below can never fire. Do NOT invent a writer.
+				// LIVE BRANCH. EntBool[].AntiGrenHeal (+16) is the "is currently
+				// caltropped / leg-damaged" flag: pfnWriteString SETS it to 1 at
+				// 0011BD8D when TFC sends a StatusIcon message for "dmg_caltrop"
+				// with LastIntArg == 1, and CLEARS it at 0011BDD5 when the icon
+				// goes away. The three zero stores in NeoTFClientPutInServer
+				// (00100D8D), NeoTFDispatchSpawn (00101A09) and
+				// NeoTFClientDisConnect (00102BBE) are lifecycle resets, not the
+				// only writers -- so this read at 00094372 does fire in the
+				// shipped game and the leg-damage cure below is reachable.
+				//
+				// CAVEAT, the same one neotf.h already records for SnarkCamOn:
+				// both pfnWriteString stores go through a base register (ebx,
+				// loaded once at 0011BD63 / 0011BDAB), so they carry NO
+				// relocation of their own. An addend scan over .rel.text
+				// therefore sees only the three zero stores and mis-reports the
+				// field as write-only. Relocation scans find candidate writers;
+				// they never prove a writer's absence. Do not re-derive "dead"
+				// from one.
+				//
+				// The field name is a misnomer -- it means "is caltropped", not
+				// "has been healed" -- but neotf.h is shared, so it stays.
 				NTF_Init_ITG(&itg);
 				itg.wait = 5;
 				itg.health = 10;

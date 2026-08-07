@@ -81,6 +81,14 @@ void NTF_Hgrunt_HandleAnimEvent(edict_t *pEntity, MonsterEvent_t *pEvent)
 {
 	if(!FStrEq(STRING(pEntity->v.classname), "ntf_monster_hgrunt"))
 		return;
+
+	// Everything the shipped binary does past this point is dead. 000E8376
+	// onward inlines Center() -- origin + size * 0.5 (flt_14226C), reading
+	// pev->size at +0F4/0F8/0FC and pev->origin at +008 -- and stores the
+	// three components into stack slots var_C/var_8/var_4 that nothing ever
+	// reads before the epilogue at 000E83C8. Same class as the flashgren
+	// velocity in NeoTFPlayerPreThink: computed, never used. Not reproduced,
+	// because a discarded local has no observable behaviour to be faithful to.
 }
 
 //=============================================================================

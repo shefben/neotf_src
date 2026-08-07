@@ -48,6 +48,7 @@ void  NTF_MedicHealScanner(edict_t *pEntity); // ntf_specials.cpp @ 00118180
 bool  NeoTFIsFeignedSpy(edict_t *pEntity);    // this file, @ 00113070
 void  NeoTFSendStatusBarText(edict_t *pEntity, char *pszText, int a3, int a4);
 void  NeoTFMedicHeal(edict_t *pEntity);
+void  NTF_PlayerMaxHeal(edict_t *pEntity, float flAmount); // this file, @ 0011811c
 void  NeoTFUpdateStatusBar(edict_t *pEntity);
 bool  NeoTFIsAlly(int iTeamA, int iTeamB);
 char *NeoTFLlamaPortUsage(void);
@@ -884,18 +885,24 @@ int NeoTFDispatchKeyValue(edict_t *pEntity, KeyValueData *pkvd)
 // NeoTF 1.9: NeoTFFlashThink now lives in ntf_specials.cpp -- the 1.9 body is a
 // rewrite rather than a patched 1.1 body. Prototype in ntf_specials.h.
 
+//  NeoTFDispatchUse @ 000f3a54  (NeoTFDispatchUse__FP7edict_sT0)
 int NeoTFDispatchUse(edict_t *pEntity, edict_t *pOther)
 {
-	/*
-	 ALERT(at_console, "> %s used %s.\n", STRING(pOther->v.classname), STRING(pEntity->v.classname));
-    return 0;
-    */
+	char s[128];
 
-    // 1.9.0 grew a devmode-gated log here and returns 0. Adding the explicit
-    // return -- 1.1 fell off the end of a non-void function.
-    // TODO(1.9 port): restore the "%s Received USE Cmd from %s, Index: %d"
-    // log under FEAT_DEVMODE.
-    return 0;
+	// 000f3a8f  cmp eax,4 / jle -- strictly greater than 4, and the cvar is
+	// truncated to int by the fistp at 000f3a83.
+	if((int)CVAR_GET_FLOAT("ntf_feature_devmode") > 4)
+	{
+		// 000f3ad5 sprintf, then 000f3ae1 g_engfuncs+144h == pfnServerPrint.
+		sprintf(s, "\"%s\" Received USE Cmd from \"%s\", Index: %d \n",
+		        STRING(pEntity->v.classname),
+		        STRING(pOther->v.classname),
+		        ENTINDEX(pOther));
+		SERVER_PRINT(s);
+	}
+
+	return 0;
 }
 
 
@@ -1105,7 +1112,10 @@ void NeoTFSpyChat(edict_t *pEntity)
     char tString[8192];
     char mString[8192];
     int counter;
-	if(Cmd_Argc()>1 && FStrEq(Cmd_Argv(0),"say_team") && !FStrEq(Cmd_Argv(1),""))
+	// 00103d42 -- 1.9 refuses to garble a message that is already a private
+	// message, so /pm text does not get spy-scrambled into the enemy's face.
+	if(Cmd_Argc()>1 && FStrEq(Cmd_Argv(0),"say_team") && !FStrEq(Cmd_Argv(1),"")
+	   && !UTIL_IsSubstring(Cmd_Args(), "Private Msg", true))
     {
     	pCEntity=NULL;
     	while(pCEntity = UTIL_FindEntityByClassname(pCEntity, "player"))
@@ -1124,7 +1134,9 @@ void NeoTFSpyChat(edict_t *pEntity)
                     	mString[counter]+=RANDOM_LONG(-10,10);
                     }
             	sprintf(tString, "(ENEMY) %s: %s\n", STRING(pEntity->v.netname), mString);
-                pCEntity->PrintTalk(tString);
+                // 00104077 -- 1.9 goes straight to the 3-arg NeoTF ClientPrint
+                // (00129dd8) with HUD_PRINTTALK, not CBaseEntity::PrintTalk.
+                ClientPrint(ENT(pCEntity->pev), HUD_PRINTTALK, tString);
                 // Let's try it with the new FakeSay functions -- hell, it might even give it some COLOUR! ;)
                 // CBaseEntity *pCEntity = CBaseEntity::Instance(pEntity);
                 // pCEntity->FakeSayToPlayer(pCEntity->edict(), mString);
@@ -1247,27 +1259,42 @@ void NeoTFGlyph(edict_t *pEntity)
     }
 }
 
+//  NeoTFLoadGlyphs @ 00105028  (NeoTFLoadGlyphs__Fv)
+//
+// 1.9 moved the glyph list under the addon directory, swapped ALERT for
+// UTIL_LogPrintf and, unlike 1.1, no longer walks fscanf on a NULL FILE* when
+// the file is missing.  Note the asymmetry at 001050a8 vs 0010508d: the "found"
+// line is unconditional, both the "not found" line and the "Loaded %d" line are
+// gated on ntf_feature_devmode.
 void NeoTFLoadGlyphs(void)
 {
 	FILE *glyphfile;
-#ifndef __linux__
-    glyphfile = fopen("tfc\\ntf_glyphs.txt","rt");
-#else
-    glyphfile = fopen("tfc/ntf_glyphs.txt","rt");
-#endif
-    if(glyphfile)
-    	ALERT(at_console, "{NeoTF} File glyphs.txt found, loading glyphs.\n");
-    else
-    	ALERT(at_console, "{NeoTF} File glyphs.txt not found, not loading glyphs.\n");
-    GlyphCount = 0;
-    // Gotta keep the filename recorded in the array too because if the string is corrupted HL's model index gets all screwed.
-    while(fscanf(glyphfile, "%s%s", Glyph[GlyphCount].Name, Glyph[GlyphCount].FileName)==2)
-    {
-    	Glyph[GlyphCount].SpriteIndex = PRECACHE_MODEL(Glyph[GlyphCount].FileName);
-    	GlyphCount++;
-    }
-    fclose(glyphfile);
-    ALERT(at_console, "{NeoTF} Loaded %d glyphs.\n", GlyphCount);
+
+	// 0010502f -- GlyphCount is cleared before the fopen, not after it.
+	GlyphCount = 0;
+
+	glyphfile = fopen("tfc/addons/NeoTF/ntf_glyphs.txt", "rt");
+
+	if(!glyphfile)
+	{
+		if((int)CVAR_GET_FLOAT("ntf_feature_devmode"))
+			UTIL_LogPrintf("[NEOTF] File glyphs.txt not found, not loading glyphs.\n");
+		return;
+	}
+
+	UTIL_LogPrintf("[NEOTF] File glyphs.txt found, loading glyphs.\n");
+
+	// Gotta keep the filename recorded in the array too because if the string is corrupted HL's model index gets all screwed.
+	while(fscanf(glyphfile, "%s%s", Glyph[GlyphCount].Name, Glyph[GlyphCount].FileName)==2)
+	{
+		Glyph[GlyphCount].SpriteIndex = PRECACHE_MODEL(Glyph[GlyphCount].FileName);
+		GlyphCount++;
+	}
+
+	fclose(glyphfile);
+
+	if((int)CVAR_GET_FLOAT("ntf_feature_devmode"))
+		UTIL_LogPrintf("[NEOTF] Loaded %d glyphs.\n", GlyphCount);
 }
 
 // NeoTF 1.9: NeoTFFlashGren now lives in ntf_specials.cpp -- the 1.9 body is a
@@ -1334,11 +1361,17 @@ void NeoTFSGCamera(edict_t *pEntity)
     }
 }
 
+//  NeoTFGetSGTeam @ 001061f0  (NeoTFGetSGTeam__FP7edict_s)
 int NeoTFGetSGTeam(edict_t *pEntity)
 {
 	// Thankyou, botman :)
-    
+
 	int ColourMap;
+
+	// 0010621b -- 1.9 gates the whole colormap lookup on the classname really
+	// being a "building_*", so a non-building never reports a team.
+	if(!UTIL_IsSubstring(STRING(pEntity->v.classname), "building_", true))
+		return 0;
 
     ColourMap = pEntity->v.colormap;
 
@@ -1391,6 +1424,12 @@ int NeoTFGetNextSG(edict_t *pEntity)
   	return NULL;
 }
 
+//  NeoTFActivateRemoteCamera @ 00106368  (NeoTFActivateRemoteCamera__FP7edict_sT0)
+//
+// Deltas from 1.1: m_DispatchSpawn replaces DispatchSpawn, and the sentrygun
+// case is now a real if/else -- the +16 z lift and the ntf_spawned_sg_camera
+// log entry are both inside it (001063cf..00106435), the plain copy is the
+// else at 00106440.
 void NeoTFActivateRemoteCamera(edict_t *pPlayer, edict_t *pEntity)
 {
 	//ALERT(at_console, "SPAWNING CAMERA\n");
@@ -1398,10 +1437,16 @@ void NeoTFActivateRemoteCamera(edict_t *pPlayer, edict_t *pEntity)
     edict_t *pCamera;
 
     pCamera = CREATE_NAMED_ENTITY(MAKE_STRING("info_target"));
-    DispatchSpawn(pCamera);
-    pCamera->v.origin = pEntity->v.origin;
+    m_DispatchSpawn(pCamera);
     if(FStrEq(STRING(pEntity->v.classname), "building_sentrygun"))
-    	pCamera->v.origin = pCamera->v.origin + Vector(0, 0, 16);
+    {
+    	pCamera->v.origin = pEntity->v.origin + Vector(0, 0, 16);
+    	NeoTFLogCommand(pPlayer, "ntf_spawned_sg_camera");
+    }
+    else
+    {
+    	pCamera->v.origin = pEntity->v.origin;
+    }
     pCamera->v.angles = pEntity->v.angles;
     pCamera->v.velocity = pEntity->v.velocity;
     pCamera->v.takedamage = DAMAGE_NO;
@@ -1418,6 +1463,7 @@ void NeoTFActivateRemoteCamera(edict_t *pPlayer, edict_t *pEntity)
     SET_VIEW(pPlayer, pCamera);
 }
 
+//  NeoTFDeactivateRemoteCamera @ 0010653c  (NeoTFDeactivateRemoteCamera__FP7edict_s)
 void NeoTFDeactivateRemoteCamera(edict_t *pPlayer)
 {
 	CBaseEntity *pCCamera;
@@ -1427,6 +1473,8 @@ void NeoTFDeactivateRemoteCamera(edict_t *pPlayer)
     	if(pCCamera->pev->owner == pPlayer)
         {
 			//ALERT(at_console, "REMOVING CAMERA\n");
+			// 00106564 -- 1.9 logs the teardown against the camera owner.
+        	NeoTFLogTriggerCommand(pPlayer, "ntf_destroyed_sg_camera", pPlayer);
         	pCCamera->pev->flags |= FL_KILLME;
         }
     }
@@ -1458,7 +1506,26 @@ void NeoTFLaserRocket(edict_t *pEntity)
             }
         }
 
-        if(foundlaser == 0) return;
+        if(foundlaser == 0)
+        {
+        	// ---- 001066bc -- 1.9's no-laser-spot branch --------------------
+        	// If he already owns a launcher he is simply told he needs to
+        	// charge the rifle; otherwise the command is turned into a build
+        	// request, so "_special2" doubles as the build key.
+        	extern bool UTIL_FindEntityByOwner(edict_t *pOwner, int iMode, char *pszClassname);
+
+        	if(UTIL_FindEntityByOwner(pEntity, 5, "ntf_amlauncher"))
+        	{
+        		NeoTFNoSpamTalkEntity(pEntity, "> You need a charged sniper rifle to launch this!\n");
+        	}
+        	else
+        	{
+        		int iMax = (int)NTF_SetCvarLimits("ntf_max_antimissile", 1.0, 25.0);
+        		if(EntInfo[ENTINDEX(pEntity)].UsedAntiMissile < iMax)
+        			CLIENT_COMMAND(pEntity, "buildspecial;");	// 00106756
+        	}
+        	return;
+        }
 
         while(pCLauncher = UTIL_FindEntityByClassname(pCLauncher, "ntf_amlauncher"))
         {
@@ -1501,17 +1568,26 @@ void NeoTFLaserRocket(edict_t *pEntity)
 
 		EMIT_SOUND(pCLauncher->edict(), CHAN_VOICE, "weapons/sgun1.wav", 1, ATTN_NORM);
        	pRocket = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-        pRocket->v.origin = pCLauncher->pev->origin;
+
+        // 00106aff -- 1.9 lifts the rocket clear of whatever fired it: 40 units
+        // off a player's origin, 8 off a launcher's. The launch velocity is the
+        // firer's own plus 256 up (00106b.. flt_144B78), not 1024.
+        Vector vecLaunch = pCLauncher->pev->velocity + Vector(0, 0, 256);
+        float  flLift    = NeoTFIsPlayer(pCLauncher->edict()) ? 40.0 : 8.0;
+
+        pRocket->v.origin = pCLauncher->pev->origin + Vector(0, 0, flLift);
+        NeoTFLogCommand(pEntity, "ntf_launched_laserrocket");	// 00106bde
         pRocket->v.owner = pCPlayer->edict();
-        DispatchSpawn(pRocket);
+        m_DispatchSpawn(pRocket);
         pRocket->v.angles = Vector(90, 0, 0);
-        pRocket->v.velocity = pCLauncher->pev->velocity + Vector(0, 0, 1024);
+        pRocket->v.velocity = vecLaunch;
         pRocket->v.euser1 = pCTarget->edict();
         pRocket->v.classname = MAKE_STRING("ntf_laserrocket");
+        SET_MODEL(pRocket, "models/bomblet.mdl");				// 00106cd8
         pRocket->v.movetype = MOVETYPE_BOUNCEMISSILE;
         pRocket->v.nextthink = gpGlobals->time;
         pRocket->v.fuser1 = gpGlobals->time+15;
-        pRocket->v.dmg = LASERROCKET_DAMAGE;
+        pRocket->v.dmg = 150;					// 00106c.. flt_144B8C
         pRocket->v.effects |= EF_LIGHT;
 
    		MESSAGE_BEGIN( MSG_BROADCAST, SVC_TEMPENTITY );
@@ -1545,22 +1621,58 @@ void NeoTFAquaSpy(edict_t *pEntity)
     }
 }
 
+//  NeoTFAntiMissile @ 00106dd8  (NeoTFAntiMissile__FP7edict_s)
+//
+// Deltas from the 1.1 body:
+//   * "buildspecial" is now an accepted alias for "buildamlauncher", and the
+//     teardown alias is "detspecial", not "detamlauncher".
+//   * both hard constants moved to clamped cvars: ntf_max_antimissile [1,25]
+//     replaces ANTIMISSILE_BUILDUSES, ntf_antimissile_armor [5,50] replaces
+//     ANTIMISSILE_REQUIREDARMOR, and the armor message is sprintf'd from it.
+//   * NeoTFNoBuild gates the whole build, NeoTFAdjustBuildVariables runs on it,
+//     and every player message goes through NeoTFNoSpamTalkEntity.
+//   * the launcher spawns on 1000000 health / max_health (00107 flt_144C90),
+//     with models/backpack.mdl instead of w_battery, NEOFLAG 13, a team
+//     colormap and a "team_no" keyvalue.
+//   * teardown logs ntf_destroyed_antimissile, drops a 75 damage detonation
+//     rather than 100, and tells the owner.
 void NeoTFAntiMissile(edict_t *pEntity)
 {
-	if(FStrEq(Cmd_Argv(0), "buildamlauncher") && (EntInfo[ENTINDEX(pEntity)].UsedAntiMissile < ANTIMISSILE_BUILDUSES) && !pEntity->v.deadflag)
+	extern bool  NeoTFNoBuild(edict_t *pEntity);				// below in this file @ 0010e950
+	extern void  NeoTFAdjustBuildVariables(edict_t *pEntity);	// ntf_specials.cpp @ 00110370
+	extern char *UTIL_dtos1(int d);
+
+	// 00106dfb -- clamped to [1, 25]; the cvar value is truncated to int.
+	int iMax = (int)NTF_SetCvarLimits("ntf_max_antimissile", 1.0, 25.0);
+
+	if((FStrEq(Cmd_Argv(0), "buildspecial") || FStrEq(Cmd_Argv(0), "buildamlauncher"))
+	   && (EntInfo[ENTINDEX(pEntity)].UsedAntiMissile < iMax) && !pEntity->v.deadflag)
     {
     	TraceResult tr;
+
+        // 00106e9b -- 1.9 refuses the build outright in a no-build spot.
+        if(NeoTFNoBuild(pEntity))
+        	return;
+
         UTIL_MakeVectors(pEntity->v.v_angle);
         UTIL_TraceLine(pEntity->v.origin, pEntity->v.origin + Vector(gpGlobals->v_forward.x*32, gpGlobals->v_forward.y*32, 0), dont_ignore_monsters, pEntity, &tr);
+        // 00106f4c fucompp / and ah,44h / xor ah,40h / jnz -- an equality test.
         if(tr.flFraction==1.0)
         {
-	    	if(pEntity->v.armorvalue >= ANTIMISSILE_REQUIREDARMOR)
+        	// 00106f6d -- clamped to [5, 50], truncated to int.
+        	int iArmor = (int)NTF_SetCvarLimits("ntf_antimissile_armor", 5.0, 50.0);
+
+        	// 00106fa5 and ah,45h / dec ah / cmp ah,40h / jae -- iArmor
+        	// strictly greater than armorvalue is the refusal.
+	    	if(!((float)iArmor > pEntity->v.armorvalue))
 	        {
-	        	pEntity->v.armorvalue -= ANTIMISSILE_REQUIREDARMOR;
+	        	NeoTFLogCommand(pEntity, "ntf_built_antimissile");	// 00106fca
+	        	NeoTFAdjustBuildVariables(pEntity);					// 00106fd3
+	        	pEntity->v.armorvalue -= (float)iArmor;
 	 			EMIT_SOUND(pEntity, CHAN_ITEM, "weapons/building.wav", 1, ATTN_NORM);
 	 	    	edict_t *pAM;
 		        pAM = CREATE_NAMED_ENTITY(MAKE_STRING("info_target"));
-		        DispatchSpawn(pAM);
+		        m_DispatchSpawn(pAM);
 		        pAM->v.origin = pEntity->v.origin;
 		        pAM->v.angles = pEntity->v.v_angle;
 		        pAM->v.angles.x = 0;
@@ -1570,35 +1682,41 @@ void NeoTFAntiMissile(edict_t *pEntity)
 		        pAM->v.euser1 = pEntity;
 		        pAM->v.owner = pEntity;
 		        pAM->v.takedamage = DAMAGE_YES;
-		        pAM->v.health = 100000;
+		        // 0010719b flt_144C90 == 1000000.0f, written to both max_health
+		        // (pev+0x1B0) and health (pev+0x160). The launcher think then
+		        // tears it down at 999800, i.e. after 200 real damage.
+		        pAM->v.max_health = 1000000;
+		        pAM->v.health = 1000000;
 		        pAM->v.movetype = MOVETYPE_TOSS;
 		        pAM->v.solid = SOLID_BBOX;
 		        pAM->v.team = pEntity->v.team;
-		        SET_MODEL(pAM, "models/w_battery.mdl");
+		        SET_MODEL(pAM, "models/backpack.mdl");
+		        NEOFLAG(pAM, 13);								// 001071ec
 				UTIL_SetSize(VARS(pAM), Vector(-16, -16, 0), Vector(16, 16, 16));
 		        pAM->v.classname = MAKE_STRING("ntf_amlauncher");
 		        pAM->v.nextthink = gpGlobals->time;
 		        EntInfo[ENTINDEX(pEntity)].UsedAntiMissile++;
+		        pAM->v.colormap = NTF_GetTeamColormap(pEntity->v.team);	// 0010727e
+		        NeoTFSetEntKeyValue(pAM, "team_no", UTIL_dtos1(pEntity->v.team));
 	        }
 	        else
 	        {
-		        CBaseEntity *pCEntity;
-		        pCEntity = CBaseEntity::Instance(pEntity);
-		        pCEntity->PrintTalk("> You need 25 armor to build this.\n");
+	        	char szMsg[80];
+		        sprintf(szMsg, "> You need %d armor to build this.\n", iArmor);
+		        NeoTFNoSpamTalkEntity(pEntity, szMsg);
 	        }
         }
         return;
     }
 
-	if(FStrEq(Cmd_Argv(0), "buildamlauncher") && (EntInfo[ENTINDEX(pEntity)].UsedAntiMissile >= ANTIMISSILE_BUILDUSES) && !pEntity->v.deadflag)
+	if((FStrEq(Cmd_Argv(0), "buildspecial") || FStrEq(Cmd_Argv(0), "buildamlauncher"))
+	   && (EntInfo[ENTINDEX(pEntity)].UsedAntiMissile >= iMax) && !pEntity->v.deadflag)
     {
-    	CBaseEntity *pCEntity;
-        pCEntity = CBaseEntity::Instance(pEntity);
-        pCEntity->PrintTalk("> You already have an anti-missile launcher.\n");
+        NeoTFNoSpamTalkEntity(pEntity, "> You already have an anti-missile launcher.\n");
         return;
     }
 
-    if(FStrEq(Cmd_Argv(0), "detamlauncher"))
+    if(FStrEq(Cmd_Argv(0), "detspecial"))
     {
     	CBaseEntity *pCLauncher;
         edict_t *pBomb;
@@ -1608,27 +1726,52 @@ void NeoTFAntiMissile(edict_t *pEntity)
         {
         	if(pCLauncher->pev->euser1 == pEntity)
             {
+            	NeoTFLogCommand(pEntity, "ntf_destroyed_antimissile");	// 00107382
             	pCLauncher->pev->flags |= FL_KILLME;
                 pBomb = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-                DispatchSpawn(pBomb);
+                m_DispatchSpawn(pBomb);
                 pBomb->v.origin = pCLauncher->pev->origin;
                 pBomb->v.velocity = Vector(0,0,0);
-                pBomb->v.dmg = 100;
+                pBomb->v.dmg = 75;
                 pBomb->v.owner = pEntity;
                 pBomb->v.effects |= EF_NODRAW;
                 pBomb->v.nextthink = gpGlobals->time;
                 pBomb->v.classname = MAKE_STRING("ntf_amlauncher_detonation");
+                NeoTFTalkEntity(pEntity, "> Your Anti-Missile Launcher was destroyed.\n");
             }
         }
         return;
     }
 }
 
+//  NeoTFAntiMissileLauncherThink @ 001074b4  (NeoTFAntiMissileLauncherThink__FP7edict_s)
+//
+// Deltas from the 1.1 body:
+//   * a new prologue: standing in sky brush or inside a no-build area bleeds
+//     10 health per think, and NeoTFEmpDetMine runs every think (001074ca..).
+//   * ntf_remote joins tf_rpg_rocket / tf_ic_rocket as an interceptable
+//     projectile (001075f7).
+//   * the "already targeted" latch is iuser1 (pev+0x244 @ 00107679), not iuser2.
+//   * teardown got the ntf_destroyed_antimissile log line, NeoTFTalkEntity in
+//     place of PrintTalk, and a 75 damage detonation instead of 100.
+//   * the launcher is now welded to its owner within 72 units, not 32.
+//   * the think interval became RANDOM_FLOAT(0.1, 0.3) (00107b0f).
 bool NeoTFAntiMissileLauncherThink(edict_t *pEntity)
 {
+	extern void NeoTFEmpDetMine(edict_t *pEntity);			// ntf_specials.cpp @ 001104b0
+	extern bool NeoTFNoBuildAreas(edict_t *pEntity, int iSize); // below in this file @ 0010e76c
+
 	CBaseEntity *pCMissile;
     edict_t *pAMM;
     TraceResult tr;
+
+	// 001074ca -- CONTENTS_SKY is -2. Either condition costs 10 health a think,
+	// which is what eventually trips the 999800 floor below.
+	if(UTIL_PointContents(pEntity->v.origin) == CONTENTS_SKY || NeoTFNoBuildAreas(pEntity, 64))
+		pEntity->v.health = pEntity->v.health - 10.0;
+
+	NeoTFEmpDetMine(pEntity);								// 001074ff
+
     pCMissile = NULL;
     while(pCMissile = UTIL_FindEntityInSphere(pCMissile, pEntity->v.origin, ANTIMISSILE_RANGE))
     {
@@ -1636,14 +1779,15 @@ bool NeoTFAntiMissileLauncherThink(edict_t *pEntity)
         if(!FNullEnt(pCMissile->pev->owner) && !ENT(pCMissile->pev)->free && !FNullEnt(pEntity->v.euser1))
         {
         UTIL_TraceLine(pEntity->v.origin, pCMissile->pev->origin, dont_ignore_monsters, pEntity, &tr);
-    	if((FStrEq(STRING(pCMissile->pev->classname), "tf_rpg_rocket") || FStrEq(STRING(pCMissile->pev->classname), "tf_ic_rocket")) && (pCMissile->pev->owner->v.team != pEntity->v.team) && ((tr.vecEndPos-pCMissile->pev->origin).Length()<64))
+    	if((FStrEq(STRING(pCMissile->pev->classname), "tf_rpg_rocket") || FStrEq(STRING(pCMissile->pev->classname), "tf_ic_rocket") || FStrEq(STRING(pCMissile->pev->classname), "ntf_remote")) && (pCMissile->pev->owner->v.team != pEntity->v.team) && ((tr.vecEndPos-pCMissile->pev->origin).Length()<64))
         {
-            if(!pCMissile->pev->iuser2)
+            // 00107679 -- pev+0x244, which is iuser1.
+            if(!pCMissile->pev->iuser1)
             {
-            	pCMissile->pev->iuser2 = 1;
+            	pCMissile->pev->iuser1 = 1;
 				EMIT_SOUND(pEntity, CHAN_ITEM, "weapons/electro5.wav", 1, ATTN_NORM);
             	pAMM = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-                DispatchSpawn(pAMM);
+                m_DispatchSpawn(pAMM);
                 pAMM->v.origin = pEntity->v.origin + Vector(0,0,4);
                 pAMM->v.owner = pEntity->v.euser1;
                 pAMM->v.angles = Vector(90,0,0);
@@ -1654,7 +1798,11 @@ bool NeoTFAntiMissileLauncherThink(edict_t *pEntity)
                 pAMM->v.fuser1 = gpGlobals->time + 4;
                 pAMM->v.nextthink = gpGlobals->time;
                 pAMM->v.dmg = 5;
-                pAMM->v.effects |= EF_LIGHT;
+                // 001077fe is `and dword ptr [ebx+198h], 40h` -- an AND, not the
+                // OR 1.1 had. EF_LIGHT is 0x40, effects is 0 on a fresh entity,
+                // so 1.9 silently drops the light. Deliberate reproduction of a
+                // shipped defect; do not "fix" it back to |=.
+                pAMM->v.effects &= EF_LIGHT;
 
 	       		MESSAGE_BEGIN( MSG_BROADCAST, SVC_TEMPENTITY );
 					WRITE_BYTE( TE_BEAMFOLLOW );
@@ -1675,28 +1823,35 @@ bool NeoTFAntiMissileLauncherThink(edict_t *pEntity)
 
     // Check to see that it isn't dead
 
-    if(FNullEnt(pEntity->v.euser1) || pEntity->v.euser1->free || (pEntity->v.health <= (100000-ANTIMISSILE_HEALTH)) || (pEntity->v.team != pEntity->v.euser1->v.team) || (pEntity->v.euser1->v.playerclass!=CLASS_SNIPER))
+    // 00107918 flt_144CC0 == 999800.0f. 1.9 spawns the launcher on 1000000
+    // health (see NeoTFAntiMissile @ 00106dd8), so this floor is 200 points of
+    // real damage, not the 1.1 (100000 - ANTIMISSILE_HEALTH).
+    if(FNullEnt(pEntity->v.euser1) || pEntity->v.euser1->free || (pEntity->v.health <= 999800.0) || (pEntity->v.team != pEntity->v.euser1->v.team) || (pEntity->v.euser1->v.playerclass!=CLASS_SNIPER))
     {
 		edict_t *pBomb;
+		NeoTFLogTriggerCommand(pEntity->v.euser1, "ntf_destroyed_antimissile", pEntity->v.euser1);
 		if(EntInfo[ENTINDEX(pEntity->v.euser1)].UsedAntiMissile>0) EntInfo[ENTINDEX(pEntity->v.euser1)].UsedAntiMissile--;
 		pBomb = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-		DispatchSpawn(pBomb);
+		m_DispatchSpawn(pBomb);
 		pBomb->v.origin = pEntity->v.origin;
 		pBomb->v.velocity = Vector(0,0,0);
-		pBomb->v.dmg = 100;
+		pBomb->v.dmg = 75;						// 00107a17 flt_144CC4
 		pBomb->v.owner = pEntity->v.euser1;
 		pBomb->v.effects |= EF_NODRAW;
 		pBomb->v.nextthink = gpGlobals->time;
 		pBomb->v.classname = MAKE_STRING("ntf_amlauncher_detonation");
 		pEntity->v.flags |= FL_KILLME;
+		NeoTFTalkEntity(pEntity->v.euser1, "> Your Anti-Missile Launcher was destroyed.\n");
     }
 
-    if((pEntity->v.flags & FL_ONGROUND) && ((pEntity->v.origin - pEntity->v.euser1->v.origin).Length() > 32))
+    // 00107acf flt_144CC8 == 72.0f, mask 0x45 with no cmp -> strictly greater.
+    if((pEntity->v.flags & FL_ONGROUND) && ((pEntity->v.origin - pEntity->v.euser1->v.origin).Length() > 72))
     {
     	pEntity->v.owner = NULL;
     }
-    
-    pEntity->v.nextthink = gpGlobals->time + 0.1;
+
+    // 00107b0f -- RANDOM_FLOAT(0.1, 0.3), not a flat 0.1.
+    pEntity->v.nextthink = RANDOM_FLOAT(0.1, 0.3) + gpGlobals->time;
     return 1;
 }
 
@@ -1719,336 +1874,229 @@ bool NeoTFAMMThink(edict_t *pEntity)
 
 }
 
+// ---------------------------------------------------------------------------
+//  NeoTFLocation @ 0009c344  (NeoTFLocation__FP7edict_s)
+//
+// 1.9 replaced the 1.1 .nli beacon system with the imported FoxBot area table,
+// and turned the single "%l" substitution into a six token macro expander that
+// rewrites the player's own say/say_team line and re-issues it.
+//
+// Tokens, in the order the binary handles them:
+//   %a  armor value        %h  health            %i  last player looked at
+//   %c  class name         %l  own location      %p  location being aimed at
+//
+// It runs in two passes.  Pass one masks every "%X" into "$X" so that pass two,
+// which substitutes values, can never re-scan its own output (a location whose
+// name contains a percent sign would otherwise loop forever).  Pass two expands
+// the FIRST "$X" to the value and deletes every later one.
+//
+// The three 8192 byte scratch buffers are file statics in the binary too
+// (New_Args.1238 / Output.1239 / Temp.1240 in .symtab, 8192 bytes each).
+// ---------------------------------------------------------------------------
+static char NTF_LocNewArgs[8192];	// New_Args.1238
+static char NTF_LocOutput[8192];	// Output.1239
+static char NTF_LocTemp[8192];		// Temp.1240
+
+// The 16 x 16 class-name table the binary rep-movsd's onto the stack from
+// 00138555 before expanding "$c". Index is pev->playerclass; 12..15 are the
+// zero padding that the playerclass >= 12 guard keeps unreachable.
+static const char NTF_LocClassNames[16][16] =
+{
+	"None",     "Scout",    "Sniper", "Soldier",
+	"Demoman",  "Medic",    "Hwguy",  "Pyro",
+	"Spy",      "Engineer", "Random", "Civilian",
+	"",         "",         "",       ""
+};
+
+// Pass one. Every occurrence of pszFrom in NTF_LocNewArgs becomes pszTo.
+static void NTF_LocMaskToken(const char *pszFrom, const char *pszTo)
+{
+	char *p;
+
+	NTF_LocTemp[0]   = 0;
+	NTF_LocOutput[0] = 0;
+	strcpy(NTF_LocOutput, NTF_LocNewArgs);
+
+	while((p = strstr(NTF_LocOutput, pszFrom)) != NULL)
+	{
+		*p = 0;
+		sprintf(NTF_LocTemp, "%s%s%s", NTF_LocOutput, pszTo, p + 2);
+		sprintf(NTF_LocOutput, "%s", NTF_LocTemp);
+
+		// 0009d010 -- the binary re-tests with UTIL_IsSubstring before the
+		// loop's own strstr. The test is redundant (the while() already
+		// leaves on a NULL strstr); it is kept because it is what shipped.
+		if(UTIL_IsSubstring(NTF_LocOutput, pszFrom, false) && !strstr(NTF_LocOutput, pszFrom))
+			break;
+	}
+
+	sprintf(NTF_LocNewArgs, "%s", NTF_LocOutput);
+}
+
+// Pass two. The first pszTok becomes pszValue, every later one is dropped.
+static void NTF_LocExpandToken(const char *pszTok, const char *pszValue)
+{
+	char *p;
+	int   iSeen = 0;
+
+	NTF_LocTemp[0]   = 0;
+	NTF_LocOutput[0] = 0;
+	sprintf(NTF_LocOutput, "%s", NTF_LocNewArgs);
+
+	while((p = strstr(NTF_LocOutput, pszTok)) != NULL)
+	{
+		*p = 0;
+		sprintf(NTF_LocTemp, "%s%s%s", NTF_LocOutput, iSeen ? "" : pszValue, p + 2);
+		sprintf(NTF_LocOutput, "%s", NTF_LocTemp);
+		iSeen++;
+
+		if(UTIL_IsSubstring(NTF_LocOutput, pszTok, false) && !strstr(NTF_LocOutput, pszTok))
+			break;
+	}
+
+	sprintf(NTF_LocNewArgs, "%s", NTF_LocOutput);
+}
+
+// Resolve an area index to its display name, clipped to 63 characters, exactly
+// as the two strncpy(dest, ..., 0x3F) sites at 0009cf73 / 0009d2xx do.
+static void NTF_LocAreaName(int iTeam, int iArea, char *pszOut)
+{
+	const char *pszName;
+
+	if(iArea == -1)
+		pszName = "unknown location";
+	else
+		pszName = NeoTFGetAreaByTeam(iTeam, iArea);
+
+	strncpy(pszOut, pszName, 63);
+	pszOut[63] = 0;
+}
+
 bool NeoTFLocation(edict_t *pEntity)
 {
-	// Search the say or say_team string for %l and replace with the player's location
+	extern char *UTIL_dtos1(int d);
 
-    if((FStrEq(Cmd_Argv(0), "say") || FStrEq(Cmd_Argv(0), "say_team")) && (Cmd_Argc() >= 1))
-    {
-		static char *New_Args;
-    	if(strstr(Cmd_Args(), "%l")) // display own location
-        {
-        	// Find the nearest beacon the player has LOS to
-            CBaseEntity *pCPlayer = CBaseEntity::Instance(pEntity);
-            TraceResult tr;
-            int ClosestBeacon = -1;
-            int ClosestRange = 8192; // So we don't have to keep calculating it
-            int counter;
-            char location[512];
-            char buf[8192];
-            for(counter = 0; counter<BeaconCount; counter++)
-            {
-            	// Perform range check first to cut down on the number of necessary tracelines
-            	if((pCPlayer->pev->origin - Beacon[counter].origin).Length() < ClosestRange)
-                {
-            	UTIL_TraceLine(Beacon[counter].origin, pCPlayer->pev->origin, ignore_monsters, pCPlayer->edict(), &tr);
-	                if((tr.vecEndPos - pCPlayer->pev->origin).Length() < 8)
-	                {
-                    	ClosestBeacon = counter;
-                        ClosestRange = (pCPlayer->pev->origin - Beacon[counter].origin).Length();
-	                }
-                }
-            }
-            if(ClosestBeacon == -1)
-            	sprintf(location, "unknown location");
-            else
-            	sprintf(location, "%s", Beacon[ClosestBeacon].name);
-            New_Args = UTIL_StringSearchReplace("%l", location, Cmd_Args());
+	char s[8192];
+	char szLoc[64];
+	bool bDidAny = false;
 
-            // Client command = bad for some reason in SP but not in MP
-            CLIENT_COMMAND(pEntity, "%s %s;", Cmd_Argv(0), New_Args);
+	bool bArmor = false, bHealth = false, bIdent = false;
+	bool bClass = false, bLoc = false, bPoint = false;
 
-             // Finally a way that works: it's very similar to botman's fake commands
-             /*
-             ModCmd.Argc = 2;
-             if(FStrEq(Cmd_Argv(0), "say"))
-             	sprintf(ModCmd.Argv1, "say");
-             if(FStrEq(Cmd_Argv(0), "say_team"))
-             	sprintf(ModCmd.Argv1, "say_team");
-             sprintf(ModCmd.Argv2, "%s", New_Args);
-             sprintf(ModCmd.Args, "%s", New_Args);
-             // ALERT(at_console, "Modifying command (%d): %s %s\n", ModCmd.Argc, ModCmd.Argv1, ModCmd.Args);
-             ModCmd.Modified = 1;
+	// 0009c37x -- say / say_team only, and only with real arguments.
+	if(!FStrEq(Cmd_Argv(0), "say") && !FStrEq(Cmd_Argv(0), "say_team"))
+		return 0;
+	if(Cmd_Argc() <= 1)
+		return 0;
+	// 0009c3xx -- cmp dword ptr [eax+28Ch], 0Ch / jnb: an UNSIGNED compare, so
+	// a negative playerclass is rejected here too.
+	if(FStrEq(Cmd_Argv(1), "") || (unsigned)pEntity->v.playerclass >= 12u)
+		return 0;
 
-             // ClientCommand(pEntity);
-             */
-             return 1; // return 1 forces TFC to ignore this command
-        }
+	if(strstr(Cmd_Args(), "%a")) bArmor  = true;
+	if(strstr(Cmd_Args(), "%h")) bHealth = true;
+	if(strstr(Cmd_Args(), "%i")) bIdent  = true;
+	if(strstr(Cmd_Args(), "%c")) bClass  = true;
+	if(strstr(Cmd_Args(), "%l")) bLoc    = true;
+	if(strstr(Cmd_Args(), "%p")) bPoint  = true;
 
-    	if(strstr(Cmd_Args(), "%p")) // display location being looked at
-        {
-        	// Find the nearest beacon the player has LOS to
-            CBaseEntity *pCPlayer = CBaseEntity::Instance(pEntity);
-            TraceResult tr;
-            Vector Target;
-            int ClosestBeacon = -1;
-            int ClosestRange = 8192; // So we don't have to keep calculating it
-            int counter;
-            char location[512];
-            char buf[8192];
-            static char *New_Args;
-            UTIL_MakeVectors(pEntity->v.v_angle);
-            UTIL_TraceLine((pEntity->v.origin + pEntity->v.view_ofs), (pEntity->v.origin + pEntity->v.view_ofs) + gpGlobals->v_forward * 8192, dont_ignore_monsters, pEntity, &tr);
-            Target = tr.vecEndPos;
-            for(counter = 0; counter<BeaconCount; counter++)
-            {
-            	// Perform range check first to cut down on the number of necessary tracelines
-            	if((Target - Beacon[counter].origin).Length() < ClosestRange)
-                {
-            	UTIL_TraceLine(Beacon[counter].origin, Target, ignore_monsters, pCPlayer->edict(), &tr);
-	                if((tr.vecEndPos - Target).Length() < 8)
-	                {
-                    	ClosestBeacon = counter;
-                        ClosestRange = (Target - Beacon[counter].origin).Length();
-	                }
-                }
-            }
-            if(ClosestBeacon == -1)
-            	sprintf(location, "unknown location");
-            else
-            	sprintf(location, "%s", Beacon[ClosestBeacon].name);
-            New_Args = UTIL_StringSearchReplace("%p", location, Cmd_Args());
+	// 0009c4xx -- %a, %h and %i alone are not worth rewriting the line for;
+	// one of the three expensive tokens has to be present as well.
+	if(!bClass && !bLoc && !bPoint)
+		return 0;
 
-            CLIENT_COMMAND(pEntity, "%s %s;", Cmd_Argv(0), New_Args);
-			/*
-             ModCmd.Argc = 2;
-             if(FStrEq(Cmd_Argv(0), "say"))
-             	sprintf(ModCmd.Argv1, "say");
-             if(FStrEq(Cmd_Argv(0), "say_team"))
-             	sprintf(ModCmd.Argv1, "say_team");
-             sprintf(ModCmd.Argv2, "%s", New_Args);
-             sprintf(ModCmd.Args, "%s", New_Args);
-             // ALERT(at_console, "Modifying command (%d): %s %s\n", ModCmd.Argc, ModCmd.Argv1, ModCmd.Args);
-             ModCmd.Modified = 1;
-        	*/
+	NTF_LocNewArgs[0] = 0;
+	NTF_LocTemp[0]    = 0;
+	sprintf(NTF_LocNewArgs, "%s", Cmd_Args());
 
-             // ClientCommand(pEntity);
-             return 1; // return 1 forces TFC to ignore this CC
-        }
-        return 0;
-    }
+	// ---- pass one: %X -> $X -------------------------------------------
+	if(bArmor)  NTF_LocMaskToken("%a", "$a");
+	if(bHealth) NTF_LocMaskToken("%h", "$h");
+	if(bIdent)  NTF_LocMaskToken("%i", "$i");
+	if(bClass)  NTF_LocMaskToken("%c", "$c");
+	if(bLoc)    NTF_LocMaskToken("%l", "$l");
+	if(bPoint)  NTF_LocMaskToken("%p", "$p");
 
-	if(FStrEq(Cmd_Argv(0), "beacon_add") && (Cmd_Argc() >= 2) && (Features & FEAT_DEVMODE))
-    {
-		FILE *fp;
-	    char filename[256];
-        char location[8192];
-        char stemp[8192];
-    #ifndef __linux__
-        sprintf(filename, "tfc\\%s.nli", STRING(gpGlobals->mapname));
-    #else
-        sprintf(filename, "tfc/%s.nli", STRING(gpGlobals->mapname));
-    #endif
-        if(fp = fopen(filename, "at"))
-        {
-        	if(Cmd_Args()[0] == '\"')
-            	sprintf(location, "%s", &Cmd_Args()[1]);
-            else
-            	sprintf(location, "%s", Cmd_Args());
-            if(location[strlen(location)-1] == '\"')
-            	location[strlen(location)-1] == '\0';
-        	fprintf(fp, "[ %d %d %d %s ]\n", (int)pEntity->v.origin.x, (int)pEntity->v.origin.y, (int)pEntity->v.origin.z, location);
-            fclose(fp);
-            CBaseEntity *pCPlayer = CBaseEntity::Instance(pEntity);
-            pCPlayer->PrintTalk("> Added a new location:\n");
-            sprintf(stemp, "> %s\n", location);
-            pCPlayer->PrintTalk(stemp);
-            sprintf(Beacon[BeaconCount].name, "%s", location);
-            Beacon[BeaconCount].origin.x = (int)pEntity->v.origin.x;
-            Beacon[BeaconCount].origin.y = (int)pEntity->v.origin.y;
-            Beacon[BeaconCount].origin.z = (int)pEntity->v.origin.z;
-            BeaconCount++;
-        }
-        else
-        {
-	        ALERT(at_error, "{NeoTF} Couldn't open or create location file %s!\n", filename);
-        }
-        return 0;
-    }
+	// ---- pass two: $X -> value ----------------------------------------
+	if(bArmor)
+	{
+		NTF_LocExpandToken("$a", UTIL_dtos1((int)pEntity->v.armorvalue));
+		bDidAny = true;
+	}
 
-    if(FStrEq(Cmd_Argv(0), "beacon_show") && (Features & FEAT_DEVMODE))
-    {
-    	for(int counter = 0; counter < BeaconCount; counter++)
-        {
-        	Vector colour;
-        	// Only show near beacons, or we'll reach the maximum beam limit and won't be able to draw them all
-        	if((Beacon[counter].origin - pEntity->v.origin).Length() < 1024)
-            {
+	if(bHealth)
+	{
+		NTF_LocExpandToken("$h", UTIL_dtos1((int)pEntity->v.health));
+		bDidAny = true;
+	}
 
-            colour = Vector(255, 255, 255);
-            if(strstr(Beacon[counter].name, "blue"))
-            	colour = Vector(0, 0, 255);
-            if(strstr(Beacon[counter].name, "red"))
-            	colour = Vector(255, 0, 0);
+	if(bIdent)
+	{
+		// EntChar[idx][64] is the netname of the last player this one looked
+		// at -- NeoTFUpdateStatusBar keeps it current.
+		NTF_LocExpandToken("$i", &EntChar[ENTINDEX(pEntity)][64]);
+		bDidAny = true;
+	}
 
-        	MESSAGE_BEGIN(MSG_BROADCAST, SVC_TEMPENTITY);
-            	WRITE_BYTE(TE_BEAMPOINTS);
-                WRITE_COORD(Beacon[counter].origin.x);
-                WRITE_COORD(Beacon[counter].origin.y);
-                WRITE_COORD(Beacon[counter].origin.z-16);
-                WRITE_COORD(Beacon[counter].origin.x);
-                WRITE_COORD(Beacon[counter].origin.y);
-                WRITE_COORD(Beacon[counter].origin.z+16);
-                WRITE_SHORT(precached_models[0]);
-                WRITE_BYTE(1);
-                WRITE_BYTE(10);
-                WRITE_BYTE(255);
-                WRITE_BYTE(10);
-                WRITE_BYTE(0);
-                WRITE_BYTE(colour.x); WRITE_BYTE(colour.y); WRITE_BYTE(colour.z);
-                WRITE_BYTE(255);
-                WRITE_BYTE(1);
-            MESSAGE_END();
+	if(bClass)
+	{
+		NTF_LocExpandToken("$c", NTF_LocClassNames[pEntity->v.playerclass]);
+		bDidAny = true;
+	}
 
-        	MESSAGE_BEGIN(MSG_BROADCAST, SVC_TEMPENTITY);
-            	WRITE_BYTE(TE_BEAMPOINTS);
-                WRITE_COORD(Beacon[counter].origin.x);
-                WRITE_COORD(Beacon[counter].origin.y-16);
-                WRITE_COORD(Beacon[counter].origin.z);
-                WRITE_COORD(Beacon[counter].origin.x);
-                WRITE_COORD(Beacon[counter].origin.y+16);
-                WRITE_COORD(Beacon[counter].origin.z);
-                WRITE_SHORT(precached_models[0]);
-                WRITE_BYTE(1);
-                WRITE_BYTE(10);
-                WRITE_BYTE(255);
-                WRITE_BYTE(10);
-                WRITE_BYTE(0);
-                WRITE_BYTE(colour.x); WRITE_BYTE(colour.y); WRITE_BYTE(colour.z);
-                WRITE_BYTE(255);
-                WRITE_BYTE(1);
-            MESSAGE_END();
+	if(bLoc)
+	{
+		// 0009cf35 -- the player's own area, named for his team.
+		NTF_LocAreaName(pEntity->v.team, AreaInsideClosest(pEntity), szLoc);
+		NTF_LocExpandToken("$l", szLoc);
+		bDidAny = true;
+	}
 
-        	MESSAGE_BEGIN(MSG_BROADCAST, SVC_TEMPENTITY);
-            	WRITE_BYTE(TE_BEAMPOINTS);
-                WRITE_COORD(Beacon[counter].origin.x-16);
-                WRITE_COORD(Beacon[counter].origin.y);
-                WRITE_COORD(Beacon[counter].origin.z);
-                WRITE_COORD(Beacon[counter].origin.x+16);
-                WRITE_COORD(Beacon[counter].origin.y);
-                WRITE_COORD(Beacon[counter].origin.z);
-                WRITE_SHORT(precached_models[0]);
-                WRITE_BYTE(1);
-                WRITE_BYTE(10);
-                WRITE_BYTE(255);
-                WRITE_BYTE(10);
-                WRITE_BYTE(0);
-                WRITE_BYTE(colour.x); WRITE_BYTE(colour.y); WRITE_BYTE(colour.z);
-                WRITE_BYTE(255);
-                WRITE_BYTE(1);
-            MESSAGE_END();
-            }
-        }
-        return 0;
-    }
+	if(bPoint)
+	{
+		TraceResult tr;
+		edict_t     eTmp;
+		Vector      vecSrc;
+		Vector      vecPoint;
 
-    if(FStrEq(Cmd_Argv(0), "beacon_list") && (Features & FEAT_DEVMODE))
-    {
-    	// Overflow ahoy!
-    	CBaseEntity *pCPlayer = CBaseEntity::Instance(pEntity);
-        char buf[8192];
-    	for(int counter = 0; counter < BeaconCount; counter++)
-        {
-        	sprintf(buf, "> [ %d %d %d %s ]\n", (int)Beacon[counter].origin.x, (int)Beacon[counter].origin.y, (int)Beacon[counter].origin.z, Beacon[counter].name);
-            pCPlayer->PrintTalk(buf);
-        }
-    }
+		// 0009d088 -- the binary builds a bare edict_t on the stack, fills in
+		// nothing but v.origin and hands it to AreaInsideClosest. Zeroed here:
+		// the shipped code leaves the rest of the record uninitialised, which
+		// is undefined behaviour rather than defined-wrong behaviour.
+		memset(&eTmp, 0, sizeof(eTmp));
 
-    if(FStrEq(Cmd_Argv(0), "beacon_rotate_blue_to_red") && (Features & FEAT_DEVMODE))
-    {
-    	// Only really useful on maps that have odd (rotational) symmetry -- a version that works on maps like flagrun would be more difficult
-        // because an axis of rotation would have to be specified
-    	int newx;
-        int newy;
-        int newz;
-        int i;
-        bool FoundDuplicate;
-        int NewBeaconCount = BeaconCount;
-        FILE *fp;
-        char filename[256];
-        char *NewName;
+		UTIL_MakeVectors(pEntity->v.v_angle);
+		vecSrc = pEntity->v.origin + pEntity->v.view_ofs;
+		UTIL_TraceLine(vecSrc, vecSrc + gpGlobals->v_forward * 8192,
+		               dont_ignore_monsters, pEntity, &tr);
 
-    #ifndef __linux__
-		sprintf(filename, "tfc\\%s.nli", STRING(gpGlobals->mapname));
-    #else
-		sprintf(filename, "tfc/%s.nli", STRING(gpGlobals->mapname));
-    #endif
-        if(fp = fopen(filename, "at"))
-        {
-	    	// Rotate all beacons 180 degrees around [0, 0, 0] and replace BLUE with RED in their names (ie. reverse signs of x and y coordinates)
-	    	for(int counter = 0; counter < BeaconCount; counter++)
-	        {
-	        	newx = -Beacon[counter].origin.x;
-	        	newy = -Beacon[counter].origin.y;
-	        	newz = Beacon[counter].origin.z; // Don't mirror z coordinate
-	        	// First, search through existing beacons and check that there isn't already one at this beacon's rotated position
-	            FoundDuplicate = 0;
-	            for(int i = 0; i < BeaconCount; i++)
-	            	if((Beacon[i].origin.x == newx) && (Beacon[i].origin.y == newy) && (Beacon[i].origin.z = newz) && (i!=counter)) FoundDuplicate = 1;
-	            if(!FoundDuplicate)
-	            {
-	            	NewBeaconCount++;
-                    NewName = UTIL_StringSearchReplace("blue", "red", Beacon[counter].name);
-	                sprintf(Beacon[NewBeaconCount].name, "%s", NewName);
-	                Beacon[NewBeaconCount].origin = Vector(newx, newy, newz);
-					fprintf(fp, "[ %d %d %d %s ]\n", (int)Beacon[NewBeaconCount].origin.x, (int)Beacon[NewBeaconCount].origin.y, (int)Beacon[NewBeaconCount].origin.z, Beacon[NewBeaconCount].name);
-	            }
-	        }
-        }
-        else
-        {
-        	ALERT(at_error, "{NeoTF} Couldn't open or create location file %s!\n", filename);
-        }
-        BeaconCount = NewBeaconCount;
-        fclose(fp);
-    }
+		// 0009d1xx and ah,45h / cmp ah,40h -- an equality test on flFraction.
+		// A trace that hit nothing names the end point itself; one that hit a
+		// surface backs 20 units off along the plane normal so the sample sits
+		// inside the room rather than inside the wall.
+		if(tr.flFraction == 1.0)
+			vecPoint = tr.vecEndPos;
+		else
+			vecPoint = tr.vecEndPos + tr.vecPlaneNormal * 20.0;
 
-    if(FStrEq(Cmd_Argv(0), "beacon_rotate_red_to_blue") && (Features & FEAT_DEVMODE))
-    {
-    	int newx;
-        int newy;
-        int newz;
-        int i;
-        bool FoundDuplicate;
-        int NewBeaconCount = BeaconCount;
-        FILE *fp;
-        char filename[256];
-        char *NewName;
-    #ifndef __linux__
-		sprintf(filename, "tfc\\%s.nli", STRING(gpGlobals->mapname));
-    #else
-		sprintf(filename, "tfc/%s.nli", STRING(gpGlobals->mapname));
-    #endif
-        if(fp = fopen(filename, "at"))
-        {
-	    	// Rotate all beacons 180 degrees around [0, 0, 0] and replace RED with BLUE in their names (ie. reverse signs of x and y coordinates)
-	    	for(int counter = 0; counter < BeaconCount; counter++)
-	        {
-	        	newx = -Beacon[counter].origin.x;
-	        	newy = -Beacon[counter].origin.y;
-	        	newz = Beacon[counter].origin.z;
-	        	// First, search through existing beacons and check that there isn't already one at this beacon's rotated position
-	            FoundDuplicate = 0;
-	            for(int i = 0; i < BeaconCount; i++)
-	            	if((Beacon[i].origin.x == newx) && (Beacon[i].origin.y == newy) && (Beacon[i].origin.z = newz) && (i!=counter)) FoundDuplicate = 1;
-	            if(!FoundDuplicate)
-	            {
-	            	NewBeaconCount++;
-                    NewName = UTIL_StringSearchReplace("red", "blue", Beacon[counter].name);
-	                sprintf(Beacon[NewBeaconCount].name, "%s", NewName);
-	                Beacon[NewBeaconCount].origin = Vector(newx, newy, newz);
-					fprintf(fp, "[ %d %d %d %s ]\n", (int)Beacon[NewBeaconCount].origin.x, (int)Beacon[NewBeaconCount].origin.y, (int)Beacon[NewBeaconCount].origin.z, Beacon[NewBeaconCount].name);
-	            }
-	        }
-        }
-        else
-        {
-        	ALERT(at_error, "{NeoTF} Couldn't open or create location file %s!\n", filename);
-        }
-        BeaconCount = NewBeaconCount;
-        fclose(fp);
-    }
-    return 0;
+		eTmp.v.origin = vecPoint;
+
+		NTF_LocAreaName(pEntity->v.team, AreaInsideClosest(&eTmp), szLoc);
+		NTF_LocExpandToken("$p", szLoc);
+		bDidAny = true;
+	}
+
+	if(bDidAny)
+	{
+		// 0009d5xx -- re-issue the rewritten line through the mod's own
+		// client-command path; NeoTFClientCommand returns 1 so TFC never sees
+		// the original.
+		s[0] = 0;
+		sprintf(s, "%s %s;", Cmd_Argv(0), NTF_LocNewArgs);
+		NeoTFExecClientCommand(pEntity, s);
+	}
+
+	return bDidAny;
 }
 
 void NeoTFLoadBeacons(void)
@@ -2107,15 +2155,38 @@ void NeoTFLoadBeacons(void)
     ALERT(at_console, "{NeoTF} Loaded %d beacons.\n", BeaconCount);
 }
 
+//  NeoTFMedDispBuild @ 00107da8  (NeoTFMedDispBuild__FP7edict_sT0)
+//
+// Deltas from the 1.1 body: the ntf_upgraded_medic_dispenser log entry,
+// m_DispatchSpawn replacing DispatchSpawn, the FEAT_CUSTOMMODELS branch that
+// swaps in models/neotf/med-disp.mdl and lifts the addon by 48 instead of 16
+// (00107e40..00107e97), and the team colormap being stamped on the addon.
 void NeoTFMedDispBuild(edict_t *pPlayer, edict_t *pDispenser)
 {
 	// ALERT(at_console, "> Player %s used dispenser of index %d.\n", STRING(pPlayer->v.netname), ENTINDEX(pDispenser));
 	if(pDispenser->v.euser1 != NULL) return;
+
+	NeoTFLogCommand(pPlayer, "ntf_upgraded_medic_dispenser");	// 00107dcd
+
     EMIT_SOUND(pDispenser, CHAN_ITEM, "weapons/building.wav", 1, ATTN_NORM);
 	edict_t *pAddon;
     pAddon = CREATE_NAMED_ENTITY(MAKE_STRING("info_target"));
-    DispatchSpawn(pAddon);
-    pAddon->v.origin = pDispenser->v.origin + Vector(0, 0, 16);
+    m_DispatchSpawn(pAddon);
+
+	// 00107e26 flt_144D14 == 16.0f, 00107e70 flt_144D18 == 48.0f -- the taller
+	// custom model needs the addon to sit further up the dispenser.
+	float flLift = 16.0;
+	if(Features & FEAT_CUSTOMMODELS)
+	{
+		SET_MODEL(pAddon, "models/neotf/med-disp.mdl");
+		flLift = 48.0;
+	}
+	else
+	{
+		SET_MODEL(pAddon, "models/p_medkit.mdl");
+	}
+
+    pAddon->v.origin = pDispenser->v.origin + Vector(0, 0, flLift);
     pAddon->v.owner = pPlayer;
     pAddon->v.solid = SOLID_NOT;
     pAddon->v.angles = Vector(0, 0, 0);
@@ -2124,22 +2195,34 @@ void NeoTFMedDispBuild(edict_t *pPlayer, edict_t *pDispenser)
     pAddon->v.euser1 = pDispenser; // Associated disp
     pAddon->v.fuser1 = gpGlobals->time; // Next recharge ping
     pDispenser->v.euser1 = pAddon; // Disp's associated meddisp
-    SET_MODEL(pAddon, "models/p_medkit.mdl");
     pAddon->v.takedamage = DAMAGE_NO;
     pAddon->v.team = pPlayer->v.team;
     pAddon->v.classname = MAKE_STRING("ntf_meddisp");
+    pAddon->v.colormap = NTF_GetTeamColormap(pPlayer->v.team);	// 00107fa0
     pAddon->v.nextthink = gpGlobals->time;
 }
 
+//  NeoTFMedDispThink @ 00107fc4  (NeoTFMedDispThink__FP7edict_s)
+//
+// Deltas from the 1.1 body:
+//   * the inline "add MEDDISP_HEAL, clamped to max_health" became a call to
+//     NTF_PlayerMaxHeal(player, 10.0) at 0010834f, and the gate is now
+//     max_health > health rather than health < max_health (same predicate).
+//   * a whole second service was added: a sniper standing within 40 units and
+//     holding +use gets his flash grenades restocked (00108164..0010831d),
+//     off the same ntf_flashgren_ammo cvar NTF_RestockTouch uses, gated on a
+//     30 second per-player cooldown in EntTimes[].LastMedDisp, announced with
+//     a HUD message and a weapons/scock1.wav ping.
 bool NeoTFMedDispThink(edict_t *pEntity)
 {
 	// Check disp is still around
     if(FNullEnt(pEntity->v.euser1) || pEntity->v.euser1->free)
     	pEntity->v.flags |= FL_KILLME;
-        
+
 	// Find any players in range
     CBaseEntity *pCPlayer = NULL;
     bool HealedOne = 0;
+    bool RestockedOne = 0;
 
     if(gpGlobals->time > pEntity->v.fuser1)
     {
@@ -2147,10 +2230,66 @@ bool NeoTFMedDispThink(edict_t *pEntity)
 	    {
 	    	if(FStrEq(STRING(pCPlayer->pev->classname), "player") && (pCPlayer->pev->team == pEntity->v.team) && (!pCPlayer->pev->deadflag))
 	        {
-	        	if(pCPlayer->pev->health < pCPlayer->pev->max_health)
+	        	edict_t *pPlayer = ENT(pCPlayer->pev);
+	        	int      iIndex  = ENTINDEX(pPlayer);
+
+	        	// ---- 00108164 -- flash grenade restock ------------------
+	        	// 001080dc flt_144D50 == 40.0f, mask 0x45 / cmp ah,1 -> a
+	        	// strictly-nearer test than the 256 unit heal sphere.
+	        	bool bDoRestock = false;
+	        	if((pEntity->v.origin - pCPlayer->pev->origin).Length() < 40.0
+	        	   && pCPlayer->pev->playerclass == CLASS_SNIPER
+	        	   && (Features & FEAT_FLASHGREN)
+	        	   // 00108129 and ah,5 with no cmp -> greater-or-EQUAL.
+	        	   && gpGlobals->time >= EntTimes[iIndex].LastMedDisp
+	        	   && EntInfo[iIndex].UsedFlashGren > 0)
+	        	{
+	        		bDoRestock = (pCPlayer->pev->button & IN_USE) != 0;
+	        	}
+
+	        	if(bDoRestock)
+	        	{
+	        		int iAmmo = (int)NTF_SetCvarLimits("ntf_flashgren_ammo", 0.0, 4.0);
+
+	        		if(iAmmo > 0)
+	        		{
+	        			// Same live/backup pair NTF_RestockTouch uses.
+	        			CurrAmmo[iIndex][37] = CurrAmmo[iIndex][33];
+	        			CurrAmmo[iIndex][33] = iAmmo;
+	        			EntInfo[iIndex].UsedFlashGren = 0;
+	        			EntBool[iIndex].unk_13 = 0;
+
+	        			hudtextparms_t tHud;
+	        			tHud.x = -1;
+	        			tHud.y = -1;
+	        			tHud.effect = 0;
+	        			tHud.r1 = 255; tHud.g1 = 255; tHud.b1 = 255; tHud.a1 = 50;
+	        			tHud.r2 = 255; tHud.g2 = 255; tHud.b2 = 0;   tHud.a2 = 50;
+	        			tHud.fadeinTime  = 2;
+	        			tHud.fadeoutTime = 2;
+	        			tHud.holdTime    = 5;
+	        			tHud.fxTime      = 0;
+	        			tHud.channel     = 1;
+
+	        			// 1.9's UTIL_HudMessage takes a fourth int (0 here);
+	        			// this tree's SDK copy is the three-argument form.
+	        			UTIL_HudMessage(pCPlayer, tHud, "Restocking Flash Grenades");
+
+	        			// 001082f4 flt_144D64 == 30.0f.
+	        			EntTimes[iIndex].LastMedDisp = gpGlobals->time + 30.0;
+	        			NeoTFLogCommand(pPlayer, "ntf_flashgren_restock");
+	        			RestockedOne = 1;
+	        		}
+	        	}
+
+	        	// ---- 00108320 -- heal ---------------------------------
+	        	// 00108328 mask 0x45 with no cmp -> max_health strictly
+	        	// greater than health.
+	        	if(pCPlayer->pev->max_health > pCPlayer->pev->health)
 	            {
                 	HealedOne = 1;
-	            	pCPlayer->pev->health+=(pCPlayer->pev->max_health < pCPlayer->pev->health + MEDDISP_HEAL) ? (pCPlayer->pev->max_health - pCPlayer->pev->health) : MEDDISP_HEAL;
+                	// 00108335 flt_144D68 == 10.0f, not MEDDISP_HEAL.
+	            	NTF_PlayerMaxHeal(pPlayer, 10.0);
 	            }
 	        }
 	    }
@@ -2181,6 +2320,10 @@ bool NeoTFMedDispThink(edict_t *pEntity)
 				WRITE_BYTE( 0 );		// speed
 			MESSAGE_END();
         }
+
+        // 0010851a -- the restock ping is a separate sound from the heal one.
+        if(RestockedOne)
+			EMIT_SOUND(pEntity, CHAN_ITEM, "weapons/scock1.wav", 1, ATTN_NORM);
 
         pEntity->v.fuser1 = gpGlobals->time + MEDDISP_INTERVAL;
     }
@@ -2727,6 +2870,22 @@ void NEOFLAG(edict_t *pEntity, int iFlag)
 		Anim[ENTINDEX(pEntity)].NeoFlags |= iFlag;
 }
 
+// ===========================================================================
+// NEOFLAG @ 00113954  (NEOFLAG__FP11CBaseEntityi)
+//
+// The CBaseEntity overload, missing from the tree. It reaches the edict the
+// long way round -- 0011395F loads the object's first dword (pev) and
+// 00113963 indexes +208h, which is entvars_t::pContainingEntity -- then runs
+// the identical guard and OR (00113998 ENTINDEX, 001139A0/A3 lea+shl = the
+// 48-byte Anim stride, 001139A9 or Anim[i], flag).
+// ===========================================================================
+void NEOFLAG(CBaseEntity *pEntity, int iFlag)
+{
+	if(!pEntity || !pEntity->pev)
+		return;
+	NEOFLAG(pEntity->pev->pContainingEntity, iFlag);
+}
+
 // FNeoFlagged @ 00113a0c
 bool FNeoFlagged(edict_t *pEntity, int iFlag)
 {
@@ -2873,6 +3032,25 @@ int NeoTFGetIFF(edict_t *pEntity, edict_t *pOther)
 	return 3;
 }
 
+// ===========================================================================
+// NeoTFGetIFF @ 001127c0 sibling  (NeoTFGetIFF__Fii)
+//
+// The team-number overload, missing from the tree. Same four-way answer as the
+// edict form, taken straight from two team ids -- callers that already hold
+// the numbers do not have to synthesise entities. The edict form is NOT a
+// wrapper around this one in the binary; both bodies exist independently.
+// ===========================================================================
+int NeoTFGetIFF(int iTeamA, int iTeamB)
+{
+	if(!iTeamA || !iTeamB)
+		return 0;
+	if(iTeamA == iTeamB)
+		return 1;
+	if(NeoTFIsAlly(iTeamA, iTeamB))
+		return 2;
+	return 3;
+}
+
 // GetTFCBuildingType @ 000c5e44 -- classify a TFC building by classname.
 int GetTFCBuildingType(edict_t *pEntity)
 {
@@ -2982,12 +3160,13 @@ void NTF_PlayerMaxHeal(edict_t *pEntity, float flAmount)
 float NTF_SetCvarLimits(const char *pszCvar, float flMin, float flMax)
 {
 	float flVal = CVAR_GET_FLOAT(pszCvar);
-	if(flMax > -2147483600.0 && flMax < flVal)
+	// 00113aef / 00113b28 fcom flt_145E74, raw CF000000 == -2147483648.0f exactly.
+	if(flMax > -2147483648.0f && flMax < flVal)
 	{
 		CVAR_SET_FLOAT(pszCvar, flMax);
 		flVal = flMax;
 	}
-	if(flMin > -2147483600.0 && flMin > flVal)
+	if(flMin > -2147483648.0f && flMin > flVal)
 	{
 		CVAR_SET_FLOAT(pszCvar, flMin);
 		return flMin;
@@ -2999,9 +3178,10 @@ float NTF_SetCvarLimits(const char *pszCvar, float flMin, float flMax)
 float NTF_SetInputLimits(float flValue, float flMin, float flMax)
 {
 	float v = flValue;
-	if(flMax > -2147483600.0 && flMax < flValue)
+	// 00113b74 / 00113b91 fcom flt_145E78, raw CF000000 == -2147483648.0f exactly.
+	if(flMax > -2147483648.0f && flMax < flValue)
 		v = flMax;
-	if(flMin <= -2147483600.0)
+	if(flMin <= -2147483648.0f)
 		return v;
 	if(v < flMin)
 		return flMin;
@@ -3218,6 +3398,48 @@ void NTF_DmgNeoTFBuilding(edict_t *pEntity, float flDamage)
 	if(pEntity->v.takedamage == 0 || !FNeoFlagged(pEntity, 1) || !FNeoFlagged(pEntity, 12))
 		return;
 	pEntity->v.health -= flDamage;
+}
+
+// ===========================================================================
+// NTF_DmgNeoTFBuilding @ 000c655c  (NTF_DmgNeoTFBuilding__FP7edict_sfT0)
+//
+// The three-argument overload -- same damage application as the two-argument
+// form above, plus an attacker IFF gate. It was missing from the tree
+// entirely; a coverage census that matches on the demangled base name cannot
+// see this, because the two-argument form supplies the name.
+//
+// Returns int, settled from the epilogue: 000C660E sets eax = 1 on the one
+// success path and 000C6620 does xor eax,eax for every rejection.
+// ===========================================================================
+int NTF_DmgNeoTFBuilding(edict_t *pEntity, float flDamage, edict_t *pAttacker)
+{
+	if(!pEntity || !(*g_engfuncs.pfnEntOffsetOfPEntity)(pEntity)) return 0;
+	if(pEntity->free) return 0;
+
+	// 000C6599 fld [ebx+1ECh] / fldz / fucompp / and ah,45h / cmp ah,40h / jz
+	// -- mask 0x45 with cmp 0x40 is the EQUAL form, so takedamage == 0 bails.
+	if(pEntity->v.takedamage == 0) return 0;
+
+	// No attacker, or the building damaging itself, degrades to the plain form.
+	if(!pAttacker || pAttacker == pEntity)
+	{
+		NTF_DmgNeoTFBuilding(pEntity, flDamage);
+		// 000C65C1 jumps straight to the shared epilogue without touching eax,
+		// so the shipped return here is whatever the void callee left in the
+		// register. That is undefined rather than defined-wrong, so it is not
+		// reproduced; 1 ("handled") is returned instead.
+		return 1;
+	}
+
+	// An attacker on a team may only damage a building its IFF reports as
+	// enemy (3). A teamless attacker skips the check entirely.
+	if((pAttacker->v.team && NeoTFGetIFF(pEntity, pAttacker) != 3)
+		|| !FNeoFlagged(pEntity, 1)
+		|| !FNeoFlagged(pEntity, 12))
+		return 0;
+
+	pEntity->v.health -= flDamage;
+	return 1;
 }
 
 // UTIL_ComputerGibs @ 0012c864 -- broadcast a computer-gib temp entity (svc 23, te 107).
@@ -3616,10 +3838,12 @@ bool UTIL_WeaponStrip(edict_t *pEntity)
 	edict_t *pStrip = CREATE_NAMED_ENTITY(MAKE_STRING("player_weaponstrip"));
 	pStrip->v.origin = pEntity->v.origin;
 	UTIL_SetSize(&pStrip->v, pEntity->v.mins, pEntity->v.maxs);
-	pStrip->v.spawnflags |= (1<<30);
-	DispatchSpawn(pStrip);
-	DispatchUse(pStrip, pEntity);
-	pStrip->v.flags |= FL_KILLME;
+	pStrip->v.spawnflags |= (1<<30);		// 00116997
+	// 001169a5 / 001169af -- 1.9 goes through the Metamod MDLL_ wrappers so the
+	// strip is visible to other plugins, not straight into the game DLL.
+	m_DispatchSpawn(pStrip);
+	m_DispatchUse(pStrip, pEntity);
+	pStrip->v.flags |= FL_KILLME;			// 001169b4
 	return true;
 }
 
@@ -5996,26 +6220,26 @@ void NeoTFUpdateStatusBar(edict_t *pEntity)
 		edict_t *pCredit = pHit->v.euser1;
 		bool bMatched = true;
 
-		if(FStrEq(cn, "ntf_mine"))               strcpy(s1, "\007Landmine built by: %p\007\n");
-		else if(FStrEq(cn, "ntf_sensormine"))    strcpy(s1, "\007Sensormine built by: %p\007\n");
-		else if(FStrEq(cn, "ntf_monster_tripmine")) strcpy(s1, "\007Tripmine built by: %p\007\n");
-		else if(FStrEq(cn, "ntf_teleporter"))    strcpy(s1, "\007Teledisk built by: %p\007\n");
-		else if(FStrEq(cn, "ntf_shield"))        strcpy(s1, "\007Antigrenade pod spawned by: %p\007\n");
-		else if(FStrEq(cn, "ntf_squeak"))        strcpy(s1, "\007Snark spawned by: %p\007\n");
-		else if(FStrEq(cn, "ntf_amlauncher"))    strcpy(s1, "\007Antimissile launcher built by: %p\007\n");
-		else if(FStrEq(cn, "ntf_bouncepad"))     strcpy(s1, "\007Bounce Pad built by: %p\007\n");
-		else if(FStrEq(cn, "ntf_samlauncher"))   strcpy(s1, "\007S.A.M. Launcher built by: %p\007\n");
-		else if(FStrEq(cn, "ntf_hoverboard"))    strcpy(s1, "\007HoverBoard built by: %p\007\n");
-		else if(FStrEq(cn, "ntf_mortar"))        strcpy(s1, "\007Mortar built by: %p\007\n");
-		else if(FStrEq(cn, "ntf_mortarmarker"))  strcpy(s1, "\007Mortar Marker built by: %p\007\n");
-		else if(FStrEq(cn, "ntf_shuriken"))      strcpy(s1, "\007SaberDisc launched by by: %p\007\n");
-		else if(FStrEq(cn, "ntf_ladder"))        strcpy(s1, "\007Beam Ladder built by: %p\007\n");
-		else if(FStrEq(cn, "ntf_airpod"))        strcpy(s1, "\007Airpod built by: %p\007\n");
-		else if(FStrEq(cn, "ntf_hw_powerup"))    strcpy(s1, "\007PowerUp deployed by: %p\007\n");
-		else if(UTIL_IsSubstring(cn, "ntf_llamacage", 1)) strcpy(s1, "\007Llamacage built by: %p\007\n");
+		if(FStrEq(cn, "ntf_mine"))               strcpy(s1, "7Landmine built by: %p7\n");
+		else if(FStrEq(cn, "ntf_sensormine"))    strcpy(s1, "7Sensormine built by: %p7\n");
+		else if(FStrEq(cn, "ntf_monster_tripmine")) strcpy(s1, "7Tripmine built by: %p7\n");
+		else if(FStrEq(cn, "ntf_teleporter"))    strcpy(s1, "7Teledisk built by: %p7\n");
+		else if(FStrEq(cn, "ntf_shield"))        strcpy(s1, "7Antigrenade pod spawned by: %p7\n");
+		else if(FStrEq(cn, "ntf_squeak"))        strcpy(s1, "7Snark spawned by: %p7\n");
+		else if(FStrEq(cn, "ntf_amlauncher"))    strcpy(s1, "7Antimissile launcher built by: %p7\n");
+		else if(FStrEq(cn, "ntf_bouncepad"))     strcpy(s1, "7Bounce Pad built by: %p7\n");
+		else if(FStrEq(cn, "ntf_samlauncher"))   strcpy(s1, "7S.A.M. Launcher built by: %p7\n");
+		else if(FStrEq(cn, "ntf_hoverboard"))    strcpy(s1, "7HoverBoard built by: %p7\n");
+		else if(FStrEq(cn, "ntf_mortar"))        strcpy(s1, "7Mortar built by: %p7\n");
+		else if(FStrEq(cn, "ntf_mortarmarker"))  strcpy(s1, "7Mortar Marker built by: %p7\n");
+		else if(FStrEq(cn, "ntf_shuriken"))      strcpy(s1, "7SaberDisc launched by by: %p7\n");
+		else if(FStrEq(cn, "ntf_ladder"))        strcpy(s1, "7Beam Ladder built by: %p7\n");
+		else if(FStrEq(cn, "ntf_airpod"))        strcpy(s1, "7Airpod built by: %p7\n");
+		else if(FStrEq(cn, "ntf_hw_powerup"))    strcpy(s1, "7PowerUp deployed by: %p7\n");
+		else if(UTIL_IsSubstring(cn, "ntf_llamacage", 1)) strcpy(s1, "7Llamacage built by: %p7\n");
 		else if(FStrEq(cn, "ntf_reconremote"))
 		{
-			strcpy(s1, "\007Aircraft remote launched by: %p\007\n");
+			strcpy(s1, "7Aircraft remote launched by: %p7\n");
 			pCredit = pHit->v.owner;
 		}
 		else
@@ -6027,7 +6251,7 @@ void NeoTFUpdateStatusBar(edict_t *pEntity)
 				if(FStrEq(cn, NeoTFMGType[t]))
 				{
 					char s[128];
-					strcpy(s1, "\007Multigun built by: %p\007\n");
+					strcpy(s1, "7Multigun built by: %p7\n");
 					sprintf(s, " Health: %.f%%%%",
 					        (double)NeoTFGetEntityHealthPercent(pHit->v.health, 400));
 					strcat(s1, s);
@@ -6037,7 +6261,7 @@ void NeoTFUpdateStatusBar(edict_t *pEntity)
 			}
 			if(!bMatched && !bIsSelf && FStrEq(cn, "player"))
 			{
-				strcpy(s1, "\007Target: %p\007\n");
+				strcpy(s1, "7Target: %p7\n");
 				pCredit = pHit;
 				bMatched = true;
 			}

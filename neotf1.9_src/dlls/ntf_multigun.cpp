@@ -2531,7 +2531,17 @@ int NTF_ForceTouchMG(edict_t *pEntity)
 		}
 	}
 
-	NeoTFNoSpamTalkEntity(pEntity, "> Point at an INERT MultiGun first!\n");
+	// The "nobody matched" tail is two-armed in the binary, on the team-mate
+	// counter, not a repeat of the no-multigun message:
+	//     000D9550  cmp [ebp+var_14], 1
+	//     000D9554  jg  loc_D9570      -> "> No other Valid players of this class detected.\n"
+	//                 fallthrough      -> "> You have no other players on your team.\n"
+	// var_14 is Found, incremented at 000D94BF for every live team mate
+	// INCLUDING the caller, so Found <= 1 means "only me on this team".
+	if(Found > 1)
+		NeoTFNoSpamTalkEntity(pEntity, "> No other Valid players of this class detected.\n");
+	else
+		NeoTFNoSpamTalkEntity(pEntity, "> You have no other players on your team.\n");
 	return 1;										// see BUG note above
 }
 

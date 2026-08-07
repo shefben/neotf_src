@@ -339,23 +339,45 @@ void NeoTFLogCommand(edict_t *pEntity, char *pszCmd){
 }
 
 //-----------------------------------------------------------------------------
-// NeoTFLogTriggerCommand @ 000b1178
+// NeoTFLogTriggerCommand @ 000b1178  (NeoTFLogTriggerCommand__FP7edict_sPcT0)
 //
-// INFERRED. This function is one of the 62 that failed to decompile; the
-// mangled name gives the signature (edict_t *, char *, edict_t *) and every
-// call site passes (admin, command, target). The HL "triggered ... against"
-// log line below is the standard engine form and matches the shape of the log
-// samples quoted in docs/ntf_admin_commands.txt. Verify against the
-// disassembly before trusting the exact wording.
+// Three arms, selected at 000b11a5 and 000b1202:
+//   ENTINDEX(pEntity) == ENTINDEX(pTarget)  -> "World triggered ... against"
+//   pTarget == NULL                         -> plain "<player> triggered"
+//   otherwise                               -> "<player> triggered ... against"
+// The index compare (not a pointer compare) is what the binary does, and every
+// self-directed call site -- NeoTFLogTriggerCommand(pEntity, "...", pEntity) --
+// therefore lands on the World arm. The third format really does carry a space
+// before its trailing \n (rodata 0013abc0); the other two do not.
+// This is not a wrapper around NeoTFLogCommand: 1.9 inlines all three prints.
 //-----------------------------------------------------------------------------
 void NeoTFLogTriggerCommand(edict_t *pEntity, char *pszCmd, edict_t *pTarget){
-	if(FNullEnt(pTarget))
+	if(ENTINDEX(pEntity) == ENTINDEX(pTarget))
 	{
-		NeoTFLogCommand(pEntity, pszCmd);
+		// 000b11f6
+		UTIL_LogPrintf("World triggered \"%s\" against \"%s<%d><%s><%s>\"\n",
+			pszCmd,
+			STRING(pEntity->v.netname),
+			GETPLAYERUSERID(pEntity),
+			NTF_GetPlayerAuthID(pEntity),
+			NeoTFGetTeamName(pEntity->v.team));
 		return;
 	}
 
-	UTIL_LogPrintf("\"%s<%d><%s><%s>\" triggered \"%s\" against \"%s<%d><%s><%s>\"\n",
+	if(pTarget == NULL)
+	{
+		// 000b1254
+		UTIL_LogPrintf("\"%s<%d><%s><%s>\" triggered \"%s\"\n",
+			STRING(pEntity->v.netname),
+			GETPLAYERUSERID(pEntity),
+			NTF_GetPlayerAuthID(pEntity),
+			NeoTFGetTeamName(pEntity->v.team),
+			pszCmd);
+		return;
+	}
+
+	// 000b12f1
+	UTIL_LogPrintf("\"%s<%d><%s><%s>\" triggered \"%s\" against \"%s<%d><%s><%s>\" \n",
 		STRING(pEntity->v.netname),
 		GETPLAYERUSERID(pEntity),
 		NTF_GetPlayerAuthID(pEntity),
@@ -368,23 +390,33 @@ void NeoTFLogTriggerCommand(edict_t *pEntity, char *pszCmd, edict_t *pTarget){
 }
 
 //-----------------------------------------------------------------------------
-// NTF_ServerLogCommand @ 000b21a4
+// NTF_ServerLogCommand @ 000b21a4  (NTF_ServerLogCommand__FP7edict_sPc)
 //
-// INFERRED. Also one of the failed decompiles (the pseudo file is a stub).
-// Every call site passes either NULL -- meaning the HLDS console issued the
-// command -- or the player the command acted on. Behaviour below follows from
-// the call sites in NTF_SVCon*() plus NTF_RemoveEnt @ 000b1874, which uses
-// NTF_ServerLogCommand(NULL, "ntfsv_removeent") in exactly the place the
-// player path uses NeoTFLogCommand().
+// Two arms, selected by the plain NULL test at 000b21b2 (not FNullEnt):
+//   no target entity -> "Server triggered \"%s\" \n"  (the trailing space
+//                       before the newline is in rodata at 0013ae1c)
+//   target           -> "Server triggered \"%s\" against \"%s<%d><%s><%s>\"\n"
+// The target arm is gated on UTIL_IsValidEntity (000b21ca) and prints inline;
+// it does not delegate to NeoTFLogCommand.
 //-----------------------------------------------------------------------------
 void NTF_ServerLogCommand(edict_t *pEntity, char *pszCmd){
-	if(FNullEnt(pEntity))
+	if(pEntity == NULL)
 	{
-		UTIL_LogPrintf("\"Console<0><Console><Console>\" triggered \"%s\"\n", pszCmd);
+		// 000b21bf
+		UTIL_LogPrintf("Server triggered \"%s\" \n", pszCmd);
 		return;
 	}
 
-	NeoTFLogCommand(pEntity, pszCmd);
+	if(!UTIL_IsValidEntity(pEntity))
+		return;
+
+	// 000b2220
+	UTIL_LogPrintf("Server triggered \"%s\" against \"%s<%d><%s><%s>\"\n",
+		pszCmd,
+		STRING(pEntity->v.netname),
+		GETPLAYERUSERID(pEntity),
+		NTF_GetPlayerAuthID(pEntity),
+		NeoTFGetTeamName(pEntity->v.team));
 }
 
 //-----------------------------------------------------------------------------
@@ -4400,6 +4432,426 @@ static bool NTF_AdminRemoveCommands(edict_t *pEntity)
 
 
 //=============================================================================
+//  MAP-ENTITY SPAWN ARMS OF NeoTF_AdminCommands
+//
+//  The eight "place an item in front of me" arms of NeoTF_AdminCommands are
+//  straight-line copies of one another in the binary (000a4a9e .. 000a85a0),
+//  differing only in a handful of constants, so the shared parts live here.
+//  Every VA quoted is from the ntf_item_quad arm @ 000a593e unless said
+//  otherwise; the other arms hit the same instruction sequence at their own
+//  addresses.
+//
+//  The shared shape is:
+//     1. walk the entity list and count how many of this item exist, and how
+//        many of those belong to the calling admin;
+//     2. refuse on either count;
+//     3. trace 64 units along the admin's flattened view forward and require
+//        both a clear trace and a clear 32/32/64 box at the endpoint;
+//     4. parse four numeric args through NTF_SetInputLimits;
+//     5. optionally drop the spot to the floor;
+//     6. build the yaw and call the type's create function.
+//=============================================================================
+
+//-----------------------------------------------------------------------------
+//  NTF_AdminSpotForward
+//
+//  Steps 3 above, shared by all eight arms. Returns false having already told
+//  the admin why, so the caller just returns.
+//-----------------------------------------------------------------------------
+static bool NTF_AdminSpotForward(edict_t *pEntity, Vector &vecOrigin)
+{
+	TraceResult tr;
+
+	// 000a5a4d -- v_angle, and the offset zeroes Z so the spot stays level.
+	UTIL_MakeVectors(pEntity->v.v_angle);
+	vecOrigin = pEntity->v.origin + Vector(gpGlobals->v_forward.x * 64,
+	                                       gpGlobals->v_forward.y * 64, 0);
+
+	UTIL_TraceLine(pEntity->v.origin, vecOrigin, dont_ignore_monsters, pEntity, &tr);
+
+	// 000a5b2e: and ah,44 / xor ah,40 / jnz  ==  flFraction != 1.0
+	if(tr.flFraction != 1.0)
+	{
+		NeoTFNoSpamTalkEntity(pEntity, "> Not enough room to build here.\n");
+		return false;
+	}
+
+	vecOrigin = tr.vecEndPos;			// 000a5b47
+
+	if(!UTIL_CheckBox(vecOrigin, Vector(32, 32, 64)))	// 000a5b8b
+	{
+		NeoTFNoSpamTalkEntity(pEntity, "> Not enough room to build here.\n");
+		return false;
+	}
+
+	return true;
+}
+
+//-----------------------------------------------------------------------------
+//  NTF_AdminCountItems
+//
+//  Step 1. pszClassname is what UTIL_FindEntityByClassname walks; pszNetname,
+//  when non-NULL, is an additional pev->netname filter (the ntf_item_weapon arm
+//  @ 000a4b35 walks its own classname and has no netname test, every other arm
+//  walks a generic goal classname and filters).
+//
+//  NOTE the dead-private-data path at 000a599f BREAKS the walk instead of
+//  skipping the entity, so both counts can come out short. Reproduced.
+//-----------------------------------------------------------------------------
+static void NTF_AdminCountItems(edict_t *pEntity, const char *pszClassname,
+                                const char *pszNetname, int *piTotal, int *piMine)
+{
+	CBaseEntity *pCEnt;
+	edict_t     *pEd;
+
+	*piTotal = 0;
+	*piMine  = 0;
+
+	pCEnt = NULL;
+	while((pCEnt = UTIL_FindEntityByClassname(pCEnt, pszClassname)) != NULL)
+	{
+		pEd = pCEnt->pev->pContainingEntity;
+		if(!pEd || !OFFSET(pEd))
+			break;					// 000a59bc -- break, not continue
+
+		if(pszNetname && strcmp(STRING(pCEnt->pev->netname), pszNetname) != 0)
+			continue;
+
+		if(pCEnt->pev->euser1 == pEntity)
+			(*piMine)++;
+		(*piTotal)++;
+	}
+}
+
+//-----------------------------------------------------------------------------
+//  NTF_AdminSpawnPowerup -- the five ntf_item_* map powerups.
+//
+//  Callers supply the item selector, the pev->netname the counter filters on,
+//  the three messages and the second argument's clamp (duration for four of
+//  them, health for the antidote) and the respawn clamp.
+//-----------------------------------------------------------------------------
+static void NTF_AdminSpawnPowerup(edict_t *pEntity, NTF_ITEM eItem,
+                                  const char *pszNetname, const char *pszMax,
+                                  const char *pszEnough, const char *pszCreated,
+                                  float flArg2Min, float flArg2Max,
+                                  float flRespawnMin, float flRespawnMax)
+{
+	Vector	vecOrigin;
+	Vector	vecAngles;
+	Vector	vecSpot;
+	edict_t	*pEnt;
+	int		iTotal, iMine;
+	int		iTeam, iArg2, iRespawn;
+	bool	bOnFloor;
+
+	NTF_AdminCountItems(pEntity, "info_tfgoal", pszNetname, &iTotal, &iMine);
+
+	if(iTotal > 31)						// 000a5a11 -- 31, not the docs' 24
+	{
+		NeoTFNoSpamTalkEntity(pEntity, (char *)pszMax);
+		return;
+	}
+	if(iMine > 3)						// 000a5a23
+	{
+		NeoTFNoSpamTalkEntity(pEntity, (char *)pszEnough);
+		return;
+	}
+
+	if(!NTF_AdminSpotForward(pEntity, vecOrigin))
+		return;
+
+	iTeam    = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(1), NULL, 10), 0, 4);
+	iArg2    = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(2), NULL, 10),
+	                                   flArg2Min, flArg2Max);
+	iRespawn = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(3), NULL, 10),
+	                                   flRespawnMin, flRespawnMax);
+	bOnFloor = strtol(Cmd_Argv(4), NULL, 10) != 0;
+
+	if(bOnFloor)						// 000a5f2b
+	{
+		vecSpot   = vecOrigin;
+		vecSpot.z = UTIL_FloorZ(vecOrigin) + 2;
+		// 000a5f73: and ah,45 / cmp ah,1  ==  strictly less than
+		if(vecSpot.z < vecOrigin.z)
+			vecOrigin.z = vecSpot.z;
+	}
+
+	vecAngles   = pEntity->v.v_angle;		// 000a5f88
+	vecAngles.x = 0;
+	vecAngles.z = 0;
+	vecAngles.y = pEntity->v.v_angle.y + 180;
+
+	// 000a5fbf: and ah,5 (>=) then 000a5fc4 loads -360 and stores it to the
+	// Z slot at 000a5fca. DELIBERATE 1.9 BUG -- the wrap was meant for .y, so
+	// a yaw past 360 is never folded and the roll is trashed instead.
+	if(vecAngles.y >= 360)
+		vecAngles.z = -360;
+
+	pEnt = NTF_ItemCreate(pEntity, eItem, vecOrigin, vecAngles, iTeam,
+	                      (float)iArg2, (float)iRespawn, bOnFloor);
+	if(pEnt)						// 000a600a
+		NeoTFNoSpamTalkEntity(pEntity, (char *)pszCreated);
+}
+
+// ntf_anim.h is not included here (its ENT/OFFSET-adjacent helpers are not
+// wanted in this TU); the ntf_item_weapon arm needs just this one symbol.
+extern float NTF_SetBlending(edict_t *pEntity, int iBlender, float flValue);	// 000c56d8
+
+//-----------------------------------------------------------------------------
+//  NTF_AdminMapEntCommands
+//
+//  The eight spawn arms, in the binary's own order. Returns true when it
+//  handled the command word (the caller then returns 0, matching every arm's
+//  jump to the shared epilogue at 000b0c65).
+//-----------------------------------------------------------------------------
+static bool NTF_AdminMapEntCommands(edict_t *pEntity)
+{
+	Vector	vecOrigin;
+	Vector	vecAngles;
+	Vector	vecSpot;
+	edict_t	*pEnt;
+	float	flFloorZ;
+	int		iTotal, iMine;
+	int		iTeam, iWeapon, iBits, iDelay;
+	bool	bOnFloor;
+
+	// ntf_item_weapon <team> <weapon id> <delay> <onfloor?>	@ 000a4a9e
+	if(ComW("ntf_item_weapon") && (Features2 & FEAT2_MAPWEAPON) && Cmd_Argc() == 5)
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_MAPENT))
+			return true;
+
+		// 000a4b35 -- this arm walks its own classname, no netname filter.
+		NTF_AdminCountItems(pEntity, "ntf_item_weapon", NULL, &iTotal, &iMine);
+
+		if(iTotal > 11)					// 000a4b49
+		{
+			NeoTFNoSpamTalkEntity(pEntity, "ERROR: Max Weapon Item limit reached.\n");
+			return true;
+		}
+		if(iMine > 5)					// 000a4b60
+		{
+			NeoTFNoSpamTalkEntity(pEntity, "> You have enough Weapon items already.\n");
+			return true;
+		}
+
+		if(!NTF_AdminSpotForward(pEntity, vecOrigin))
+			return true;
+
+		iTeam    = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(1), NULL, 10), 0, 4);
+		iWeapon  = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(2), NULL, 10), 1, 18);
+		iDelay   = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(3), NULL, 10), 10, 300);
+		bOnFloor = strtol(Cmd_Argv(4), NULL, 10) != 0;
+
+		if(bOnFloor)					// 000a5062
+		{
+			flFloorZ = UTIL_FloorZ(vecOrigin) + 2;
+			if(flFloorZ < vecOrigin.z)
+				vecOrigin.z = flFloorZ;
+		}
+
+		// 000a509b -- the angles argument really is g_vecZero.
+		pEnt = NTF_MapWeapon(pEntity, vecOrigin, g_vecZero, iTeam, iWeapon,
+		                     (float)iDelay);
+		if(!pEnt)
+		{
+			NeoTFNoSpamTalkEntity(pEntity, "> Not enough room to build here.\n");
+			return true;
+		}
+
+		// 000a50bd -- face the model the way the spawned entity ended up
+		// pointing, and put that pitch on bone controller 0.
+		UTIL_MakeVectors(pEnt->v.angles);
+		vecAngles = UTIL_VecToAngles(gpGlobals->v_forward);
+		NTF_SetBlending(pEnt, 0, vecAngles.x);
+
+		NeoTFLogCommand(pEntity, "ntf_spawned_item_weapon");
+		return true;
+	}
+
+	// ntf_item_weaponbox <team> <weapon bits> <delay> <onfloor?>	@ 000a51d1
+	if(ComW("ntf_item_weaponbox") && (Features2 & FEAT2_MAPWEAPON) && Cmd_Argc() == 5)
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_MAPENT))
+			return true;
+
+		NTF_AdminCountItems(pEntity, "info_tfgoal", "ntf_item_weaponbox",
+		                    &iTotal, &iMine);
+
+		if(iTotal > 11)					// 000a52a4
+		{
+			NeoTFNoSpamTalkEntity(pEntity, "ERROR: Max WeaponBox limit reached.\n");
+			return true;
+		}
+		if(iMine > 5)					// 000a52c0
+		{
+			NeoTFNoSpamTalkEntity(pEntity, "> You have enough WeaponBox items already.\n");
+			return true;
+		}
+
+		if(!NTF_AdminSpotForward(pEntity, vecOrigin))
+			return true;
+
+		iTeam    = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(1), NULL, 10), 0, 4);
+		iBits    = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(2), NULL, 10), 0, 262143);
+		iDelay   = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(3), NULL, 10), 30, 300);
+		bOnFloor = strtol(Cmd_Argv(4), NULL, 10) != 0;
+
+		if(bOnFloor)
+		{
+			// 000a57cb -- 20 here, not the 2 every other arm uses. Both
+			// SERVER_PRINT lines below are UNCONDITIONAL: there is no devmode
+			// or cvar gate anywhere in this block (000a57f6 / 000a5820).
+			flFloorZ = UTIL_FloorZ(vecOrigin) + 20;
+			if(flFloorZ < vecOrigin.z)
+			{
+				vecOrigin.z = flFloorZ;
+				SERVER_PRINT(UTIL_VarArgs("DEBUG WEAPONITEM: Setting onfloor.z : %.2f.\n",
+				                          flFloorZ));
+			}
+			else
+			{
+				SERVER_PRINT(UTIL_VarArgs("DEBUG WEAPONITEM: onfloor.z diff: %.2f TR: %.2f.\n",
+				                          flFloorZ, vecOrigin.z));
+			}
+		}
+
+		pEnt = NTF_WeaponBox(pEntity, vecOrigin, g_vecZero, iTeam, iBits,
+		                     (float)iDelay);
+		if(!pEnt)
+		{
+			NeoTFNoSpamTalkEntity(pEntity, "> Not enough room to build here.\n");
+			return true;
+		}
+
+		NeoTFLogCommand(pEntity, "ntf_spawned_item_weaponbox");
+		return true;
+	}
+
+	// ntf_item_quad <team> <duration> <respawn> <onfloor?>		@ 000a593e
+	if(ComW("ntf_item_quad") && (Features2 & FEAT2_MAPPOWERUP) && Cmd_Argc() == 5)
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_MAPENT))
+			return true;
+		NTF_AdminSpawnPowerup(pEntity, NTF_ITEM_QUAD, "ntf_item_quad",
+			"ERROR: Max Quad Item limit reached.\n",
+			"> You have enough Quad Items already.\n",
+			"> Quad Item created.\n", 5, 30, 30, 300);
+		return true;
+	}
+
+	// ntf_item_invul <team> <duration> <respawn> <onfloor?>		@ 000a60e1
+	if(ComW("ntf_item_invul") && (Features2 & FEAT2_MAPPOWERUP) && Cmd_Argc() == 5)
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_MAPENT))
+			return true;
+		NTF_AdminSpawnPowerup(pEntity, NTF_ITEM_INVUL, "ntf_item_invul",
+			"ERROR: Max Invul Item limit reached.\n",
+			"> You have enough Invulnerability Items already.\n",
+			"> Invulnerability Item created.\n", 5, 30, 30, 300);
+		return true;
+	}
+
+	// ntf_item_antidote <team> <health> <respawn> <onfloor?>	@ 000a6881
+	if(ComW("ntf_item_antidote") && (Features2 & FEAT2_MAPPOWERUP) && Cmd_Argc() == 5)
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_MAPENT))
+			return true;
+		// arg 2 is health here (000a6bc7 clamps 0..100) and the respawn floor
+		// is 5, not 30 (000a6cc4).
+		NTF_AdminSpawnPowerup(pEntity, NTF_ITEM_ANTIDOTE, "ntf_item_antidote",
+			"ERROR: Max Antidote Item limit reached.\n",
+			"> You have enough Antidote Items already.\n",
+			"> Antidote Item created.\n", 0, 100, 5, 300);
+		return true;
+	}
+
+	// ntf_item_invis <team> <duration> <respawn> <onfloor?>		@ 000a7021
+	if(ComW("ntf_item_invis") && (Features2 & FEAT2_MAPPOWERUP) && Cmd_Argc() == 5)
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_MAPENT))
+			return true;
+		NTF_AdminSpawnPowerup(pEntity, NTF_ITEM_INVIS, "ntf_item_invis",
+			"ERROR: Max Invis Item limit reached.\n",
+			"> You have enough Invisibility Items already.\n",
+			"> Invisibility Item created.\n", 5, 30, 30, 300);
+		return true;
+	}
+
+	// ntf_item_airtank <team> <duration> <respawn> <onfloor?>	@ 000a77c1
+	if(ComW("ntf_item_airtank") && (Features2 & FEAT2_MAPPOWERUP) && Cmd_Argc() == 5)
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_MAPENT))
+			return true;
+		// 000a789c really does print the INVUL limit message -- a copy/paste
+		// slip in 1.9, kept. Duration clamps to 60 here (000a7b07).
+		NTF_AdminSpawnPowerup(pEntity, NTF_ITEM_AIRTANK, "ntf_item_airtank",
+			"ERROR: Max Invul Item limit reached.\n",
+			"> You have enough Airtank Items already.\n",
+			"> Airtank Item created.\n", 5, 60, 30, 300);
+		return true;
+	}
+
+	// ntf_speedball [<team> <delay>]				@ 000a7f61
+	if(ComW("ntf_speedball") && (Features2 & FEAT2_MAPPOWERUP)
+	   && Cmd_Argc() > 0 && Cmd_Argc() <= 3)
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_MAPENT))
+			return true;
+
+		// 000a802d -- speedballs are item_tfgoal, not info_tfgoal.
+		NTF_AdminCountItems(pEntity, "item_tfgoal", "ntf_speedball",
+		                    &iTotal, &iMine);
+
+		if(iTotal > 7)					// 000a8041
+		{
+			NeoTFNoSpamTalkEntity(pEntity, "ERROR: Max SpeedBall limit reached.\n");
+			return true;
+		}
+		if(iMine > 3)					// 000a8056
+		{
+			NeoTFNoSpamTalkEntity(pEntity, "> You have enough SpeedBalls already.\n");
+			return true;
+		}
+
+		if(!NTF_AdminSpotForward(pEntity, vecOrigin))
+			return true;
+
+		iTeam  = 0;					// 000a81ec
+		iDelay = 30;					// 000a81ee
+
+		if(Cmd_Argc() == 1)				// 000a81f8
+		{
+			iTeam = pEntity->v.team;
+		}
+		else
+		{
+			iTeam = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(1), NULL, 10), 0, 4);
+			if(Cmd_Argc() == 3)			// 000a8310
+				iDelay = (int)NTF_SetInputLimits(
+					(float)strtol(Cmd_Argv(2), NULL, 10), 10, 300);
+		}
+
+		// 000a842a -- plain view yaw, no +180 and no wrap here.
+		vecAngles = Vector(0, pEntity->v.v_angle.y, 0);
+
+		pEnt = NTF_CreateSpeedBall(pEntity, vecOrigin, vecAngles, iTeam,
+		                           (float)iDelay);
+		if(!pEnt)
+		{
+			NeoTFNoSpamTalkEntity(pEntity, "> Not enough room to build here.\n");
+			return true;
+		}
+
+		NeoTFLogCommand(pEntity, "ntf_spawned_speedball");
+		return true;
+	}
+
+	return false;
+}
+
+
+//=============================================================================
 //  neotf_cvar -- the NeoTF-only cvar query/set tool.
 //
 //  The binary dispatches this from NeoTFClientCommand @ 0009a5ec (not from
@@ -5671,6 +6123,12 @@ int NeoTF_AdminCommands(edict_t *pEntity)
 		NeoTFTalkEntity(pEntity, tText);
 		return 0;
 	}
+
+	// -------------------------------------------------------------------
+	// Map-entity spawn family (ntf_item_* / ntf_speedball), 000a4a9e..000a85a0
+	// -------------------------------------------------------------------
+	if(NTF_AdminMapEntCommands(pEntity))
+		return 0;
 
 	// -------------------------------------------------------------------
 	// AUTH_FUN (2048)

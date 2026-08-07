@@ -503,19 +503,28 @@ bool AreaDefLoad(edict_t *pEntity)
 		bfp = fopen(filename, "rb");
 	}
 
+	// The binary logs this rather than failing silently, and it formats the
+	// bare "<map>.far" name, NOT the full path that the three probes built.
 	if(!bfp)
+	{
+		UTIL_LogPrintf("[NEOTF] Area file %s not found -- locations will be flagged 'unknown'\n", mapname);
 		return true;
+	}
 
 	fread(&header, sizeof(header), 1, bfp);
 	header.filetype[7] = 0;
 
+	// Both of the "bad file" arms below share one shape in the binary: sprintf
+	// into the scratch buffer, then UTIL_LogPrintf(s) when there is no calling
+	// player and ClientPrint otherwise. The port only had the player arm, so a
+	// server-console caller got no diagnostic at all.
 	if(strcmp(header.filetype, "FoXBot") != 0)
 	{
+		sprintf(msg, "%s is not a FoXBot area file!\n", filename);
 		if(pEntity)
-		{
-			sprintf(msg, "%s is not a FoXBot area file\n", filename);
-			ClientPrint(&pEntity->v, HUD_PRINTNOTIFY, msg);
-		}
+			ClientPrint(pEntity, HUD_PRINTNOTIFY, msg);
+		else
+			UTIL_LogPrintf(msg);
 		fclose(bfp);
 		return false;
 	}
@@ -523,7 +532,7 @@ bool AreaDefLoad(edict_t *pEntity)
 	if(header.area_file_version != AREA_VERSION)
 	{
 		if(pEntity)
-			ClientPrint(&pEntity->v, HUD_PRINTNOTIFY, "Incompatible FoXBot area file version!\nAreas not loaded!\n");
+			ClientPrint(pEntity, HUD_PRINTNOTIFY, "Incompatible FoXBot area file version!\nAreas not loaded!\n");
 		else
 			UTIL_LogPrintf("[NEOTF] Incompatible FoXBot area file version!\nAreas not loaded!\n");
 		fclose(bfp);
@@ -532,13 +541,16 @@ bool AreaDefLoad(edict_t *pEntity)
 
 	header.mapname[31] = 0;
 
-	if(stricmp(header.mapname, STRING(gpGlobals->mapname)) != 0)
+	// strcmp, not stricmp: the binary's compare at the mapname test is the
+	// case-SENSITIVE one, so an area file whose stored map name differs only
+	// in case is rejected. Reproduced as shipped.
+	if(strcmp(header.mapname, STRING(gpGlobals->mapname)) != 0)
 	{
+		sprintf(msg, "%s FoXBot areas are not for this map!\n", filename);
 		if(pEntity)
-		{
-			sprintf(msg, "%s FoXBot areas aren't for this map\n", filename);
-			ClientPrint(&pEntity->v, HUD_PRINTNOTIFY, msg);
-		}
+			ClientPrint(pEntity, HUD_PRINTNOTIFY, msg);
+		else
+			UTIL_LogPrintf(msg);
 		fclose(bfp);
 		return false;
 	}
@@ -546,7 +558,7 @@ bool AreaDefLoad(edict_t *pEntity)
 	AreaDefInit();
 
 	if(pEntity)
-		ClientPrint(&pEntity->v, HUD_PRINTNOTIFY, "Loading FoXBot area file\n");
+		ClientPrint(pEntity, HUD_PRINTNOTIFY, "Loading FoXBot area file\n");
 	else
 		UTIL_LogPrintf("[NEOTF] Loading FoXBot area file %s\n", filename);
 

@@ -34,6 +34,7 @@ GETNEWDLLFUNCTIONS other_GetNewDLLFunctions = NULL;
 GIVEFNPTRSTODLL other_GiveFnptrsToDll = NULL;
 
 extern int mod_id;
+extern bool mr_meta;						// meta_api.cpp
 
 
 #ifndef __linux__
@@ -81,15 +82,32 @@ extern "C" DLLEXPORT GiveFnptrsToDll( enginefuncs_t* pengfuncsFromEngine, global
    memcpy(&g_engfuncs, pengfuncsFromEngine, sizeof(enginefuncs_t));
    gpGlobals = pGlobals;
 
-   // Open ntf_config.txt in the tfc directory and read the DLL file to load
+   // Open the config in the NeoTF addon directory and read the DLL to load.
+   //
+   // 1.9 moved this out of tfc/ and under tfc/addons/NeoTF/ (0011D6EA pushes
+   // "tfc/addons/NeoTF/ntf_configlinux.txt"), which is where the shipped
+   // ntf_configlinux.txt actually lives. The Windows spelling is inferred by
+   // mirroring -- the binary is the Linux build, so only the Linux path is
+   // direct evidence.
 #ifndef __linux__
-   fp = fopen("tfc\\ntf_config.txt", "rt");
+   fp = fopen("tfc\\addons\\NeoTF\\ntf_config.txt", "rt");
 #else
-   fp = fopen("tfc/ntf_configlinux.txt", "rt");
+   fp = fopen("tfc/addons/NeoTF/ntf_configlinux.txt", "rt");
 #endif
 
+   // 1.9 bails out here rather than dereferencing a NULL FILE*.
+   // 0011D6FB jnz past the block; otherwise two printfs, fflush(stdout) and
+   // exit(0) at 0011D72D. The 1.1 body had no check at all and crashed.
+   if (fp == NULL)
+   {
+      printf("[NEOTF] Error reading from ntf_configlinux.txt!\n");
+      printf("[NEOTF] Exiting...\n");
+      fflush(stdout);
+      exit(0);
+   }
+
    fscanf(fp, "%s", tString);
-   
+
    fclose(fp);
 
 #ifndef __linux__
@@ -98,16 +116,26 @@ extern "C" DLLEXPORT GiveFnptrsToDll( enginefuncs_t* pengfuncsFromEngine, global
    sprintf(dllpath, "tfc/dlls/%s", tString);
 #endif
 
+   // 0011D771 pushes level 1 (at_console) before "[NEOTF] Loading %s.\n".
+   ALERT(at_console, "[NEOTF] Loading %s.\n", dllpath);
+
 #ifndef __linux__
       h_Library = LoadLibrary(dllpath);
 #else
       h_Library = dlopen(dllpath, RTLD_NOW);
 #endif
 
+   // Two arms sharing one ALERT call site at 0011D7AC: level 4 (at_error) with
+   // "File %s not found" at 0011D79D, level 1 (at_console) with "Loaded %s" at
+   // 0011D7AA. 1.9 also renamed the whole message set from "{NeoTF}" to
+   // "[NEOTF]" and added the success line, which 1.1 did not have.
    if (h_Library == NULL)
    {
-
-		ALERT(at_error, "{NeoTF} File %s not found!\n", dllpath);
+		ALERT(at_error, "[NEOTF] File %s not found!\n", dllpath);
+   }
+   else
+   {
+		ALERT(at_console, "[NEOTF] Loaded %s.\n", dllpath);
    }
 
 
@@ -118,13 +146,21 @@ extern "C" DLLEXPORT GiveFnptrsToDll( enginefuncs_t* pengfuncsFromEngine, global
    g_argv = (char *)h_global_argv;
 #endif
 
+   // 0011D7C0 cmp mr_meta,0 / 0011D7C7 jnz loc_11DC8E -- and loc_11DC8E is the
+   // instruction *after* the chained other_GiveFnptrsToDll call at 0011DC8C.
+   // So under Metamod 1.9 stops here: no dlsym, no engine-table patching and
+   // no chaining, because Metamod owns all of that. The 1.1 body ran the
+   // standalone path unconditionally.
+   if (mr_meta)
+      return;
+
    other_GetEntityAPI = (GETENTITYAPI)GetProcAddress(h_Library, "GetEntityAPI");
 
    if (other_GetEntityAPI == NULL)
    {
       // Can't find GetEntityAPI!
 
-		ALERT( at_error, "{NeoTF} Can't get TFC's GetEntityAPI!\n" );
+		ALERT( at_error, "[NEOTF] Can't get TFC's GetEntityAPI!\n" );
    }
 
    other_GetNewDLLFunctions = (GETNEWDLLFUNCTIONS)GetProcAddress(h_Library, "GetNewDLLFunctions");
@@ -142,7 +178,7 @@ extern "C" DLLEXPORT GiveFnptrsToDll( enginefuncs_t* pengfuncsFromEngine, global
    {
       // Can't find GiveFnptrsToDll!
 
-		ALERT( at_error, "{NeoTF} Can't get TFC's GiveFnptrsToDll!\n" );
+		ALERT( at_error, "[NEOTF] Can't get TFC's GiveFnptrsToDll!\n" );
    }
 
    pengfuncsFromEngine->pfnCmd_Args = Cmd_Args;

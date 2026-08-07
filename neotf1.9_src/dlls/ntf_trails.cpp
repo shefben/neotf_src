@@ -42,7 +42,8 @@
 //
 // ("world axis" is used when the trailed entity is not a player, and is taken
 // from pev->angles; the "plr" column is the multiplier used for players, which
-// always uses v_forward, always zeroes Z, and comes from pev->v_angle.)
+// always uses v_forward and comes from pev->v_angle. Which component of
+// v_forward gets zeroed is NOT uniform -- see bStrandZSwap below.)
 //=============================================================================
 
 #include "extdll.h"
@@ -77,17 +78,37 @@ static const float g_flTrailPhase[3] = { 0.0, 0.3333, 0.6666 };
 // (the functions are ~2.3 KB each precisely because this is unrolled three
 // times).
 //
-// RECONSTRUCTION NOTE: in strands 2 and 3 the x87 scheduler shuffles which
-// stack slot each component of the offset lands in, so the literal listing for
-// those two reads as though the zeroed component moves between Y and Z. Strand
-// 1 is unambiguous, and all three strands must agree for the effect to be a
-// helix at all, so strand 1's reading is used for all three.
+// THE PLAYER-OFFSET STRAND BUG (bStrandZSwap)
+//
+// Re-read from the disassembly. This is NOT an x87 scheduling artefact: the
+// three strands load *different struct offsets* out of gpGlobals, which is a
+// source-level difference and cannot be a scheduler shuffle.
+//
+//   D builders, strand 1:  fld [gpGlobals+28h] / fld [gpGlobals+2Ch]
+//                          -> temp Vector (v_forward.x, v_forward.y, 0)
+//                             (001091FF / 00109202 in builder 1)
+//   D builders, strands 2 and 3:
+//                          fld [gpGlobals+28h] / fld [gpGlobals+30h]
+//                          -> temp Vector (v_forward.x, 0, v_forward.z)
+//                             (001094FC / 001094FF and 001097FC / 001097FF)
+//
+// gpGlobals+28h/+2Ch/+30h are v_forward .x/.y/.z, so strands 2 and 3 really do
+// zero Y and keep Z. All five D builders have it (builder 2 at 00109E14 /
+// 00109E17, builder 5 at 0010B944 / 0010B947 and 0010BC3C / 0010BC3F).
+// NeoTFAddTHelixTrailToEntity does NOT: its strand 2 and 3 load 28h/2Ch just
+// like strand 1 (0010C27A / 0010C27D, 0010C5AA / 0010C5AD). Reproduced as a
+// deliberate 1.9 bug, selected by bStrandZSwap.
+//
+// (The -0.0 the listing loads for the zeroed component in the D builders is
+// just GCC folding `0.0 * -32`; where the multiplier is positive -- builder 5's
+// player offset +32 -- it stores a plain integer 0 instead, 0010B671.)
 // ---------------------------------------------------------------------------
 static void NeoTFAddHelixStrands(edict_t *pEntity, Vector vecCol1, Vector vecCol2,
                                  Vector vecCol3, int iRadius, bool bGlow,
                                  float flSpeed, const char *pszClassname,
                                  const char *pszModel, float flRenderAmt, int iLife,
-                                 int iAxis, float flWorldOfs, float flPlayerOfs)
+                                 int iAxis, float flWorldOfs, float flPlayerOfs,
+                                 bool bStrandZSwap)
 {
 	Vector *pCol[3];
 	edict_t *pTrail;
@@ -119,8 +140,12 @@ static void NeoTFAddHelixStrands(edict_t *pEntity, Vector vecCol1, Vector vecCol
 		else
 		{
 			UTIL_MakeVectors(pEntity->v.v_angle);
-			vecOfs = Vector(gpGlobals->v_forward.x * flPlayerOfs,
-			                gpGlobals->v_forward.y * flPlayerOfs, 0);
+			if(bStrandZSwap && i > 0)
+				vecOfs = Vector(gpGlobals->v_forward.x, 0,
+				                gpGlobals->v_forward.z) * flPlayerOfs;
+			else
+				vecOfs = Vector(gpGlobals->v_forward.x,
+				                gpGlobals->v_forward.y, 0) * flPlayerOfs;
 		}
 		pTrail->v.vuser1 = vecOfs;
 
@@ -174,7 +199,7 @@ void NeoTFAddDHelixTrailToEntity(edict_t *pEntity, Vector vecCol1, Vector vecCol
 {
 	NeoTFAddHelixStrands(pEntity, vecCol1, vecCol2, vecCol3, iRadius, bGlow, flSpeed,
 	                     "ntf_trail", "models/nail.mdl", 0, 8000,
-	                     TRAILAXIS_FORWARD, -16, -32);
+	                     TRAILAXIS_FORWARD, -16, -32, true);
 }
 
 void NeoTFAddDHelixTrailToEntity2(edict_t *pEntity, Vector vecCol1, Vector vecCol2,
@@ -182,7 +207,7 @@ void NeoTFAddDHelixTrailToEntity2(edict_t *pEntity, Vector vecCol1, Vector vecCo
 {
 	NeoTFAddHelixStrands(pEntity, vecCol1, vecCol2, vecCol3, iRadius, bGlow, flSpeed,
 	                     "ntf_trail2", "models/nail.mdl", 0, 8000,
-	                     TRAILAXIS_FORWARD, 16, 32);
+	                     TRAILAXIS_FORWARD, 16, 32, true);
 }
 
 void NeoTFAddDHelixTrailToEntity3(edict_t *pEntity, Vector vecCol1, Vector vecCol2,
@@ -190,7 +215,7 @@ void NeoTFAddDHelixTrailToEntity3(edict_t *pEntity, Vector vecCol1, Vector vecCo
 {
 	NeoTFAddHelixStrands(pEntity, vecCol1, vecCol2, vecCol3, iRadius, bGlow, flSpeed,
 	                     "ntf_trail3", "models/nail.mdl", 0, 8000,
-	                     TRAILAXIS_UP, 64, 32);
+	                     TRAILAXIS_UP, 64, 32, true);
 }
 
 void NeoTFAddDHelixTrailToEntity4(edict_t *pEntity, Vector vecCol1, Vector vecCol2,
@@ -198,7 +223,7 @@ void NeoTFAddDHelixTrailToEntity4(edict_t *pEntity, Vector vecCol1, Vector vecCo
 {
 	NeoTFAddHelixStrands(pEntity, vecCol1, vecCol2, vecCol3, iRadius, bGlow, flSpeed,
 	                     "ntf_trail4", "models/nail.mdl", 0, 8000,
-	                     TRAILAXIS_RIGHT, 64, 32);
+	                     TRAILAXIS_RIGHT, 64, 32, true);
 }
 
 void NeoTFAddDHelixTrailToEntity5(edict_t *pEntity, Vector vecCol1, Vector vecCol2,
@@ -206,7 +231,7 @@ void NeoTFAddDHelixTrailToEntity5(edict_t *pEntity, Vector vecCol1, Vector vecCo
 {
 	NeoTFAddHelixStrands(pEntity, vecCol1, vecCol2, vecCol3, iRadius, bGlow, flSpeed,
 	                     "ntf_trail5", "models/nail.mdl", 0, 8000,
-	                     TRAILAXIS_RIGHT, -64, 32);
+	                     TRAILAXIS_RIGHT, -64, 32, true);
 }
 
 // ---------------------------------------------------------------------------
@@ -230,11 +255,11 @@ void NeoTFAddTHelixTrailToEntity(edict_t *pEntity, Vector vecCol1, Vector vecCol
 	if(iSkull)
 		NeoTFAddHelixStrands(pEntity, vecCol1, vecCol2, vecCol3, iRadius, bGlow, flSpeed,
 		                     "ntf_skulltrail", "models/hgibs.mdl", 128, 0x50,
-		                     TRAILAXIS_FORWARD, -16, -32);
+		                     TRAILAXIS_FORWARD, -16, -32, false);
 	else
 		NeoTFAddHelixStrands(pEntity, vecCol1, vecCol2, vecCol3, iRadius, bGlow, flSpeed,
 		                     "ntf_trail", "models/nail.mdl", 0, 0x50,
-		                     TRAILAXIS_FORWARD, -16, -32);
+		                     TRAILAXIS_FORWARD, -16, -32, false);
 }
 
 //=============================================================================

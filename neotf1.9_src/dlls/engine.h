@@ -151,6 +151,8 @@ int pfnCreateInstancedBaseline( int classname, struct entity_state_s *baseline )
 void pfnCvar_DirectSet( struct cvar_s *var, char *value );
 void pfnForceUnmodified( FORCE_TYPE type, float *mins, float *maxs, const char *filename );
 void pfnGetPlayerStats( const edict_t *pClient, int *ping, int *packet_loss );
+qboolean pfnVoice_GetClientListening( int iReceiver, int iSender );                    // 0011D53C
+qboolean pfnVoice_SetClientListening( int iReceiver, int iSender, qboolean bListen );  // 0011D574
 
 extern bool IgnoreNextMessage; //If set to 1 will stop all WRITE_ until MESSAGE_END
 extern bool IgnoreNextDeathMessage; //If set to 1 will prevent the next death message
