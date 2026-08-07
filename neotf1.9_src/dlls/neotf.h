@@ -342,7 +342,9 @@ typedef struct enttimes_s
     float unk_180;              // 180
     float InfectImmune;         // 184 (I) NeoTFBioCannonInfect gate, cleared to
                                 //         0 on infect, also NeoTFMedicHeal
-    float unk_188;              // 188
+    float NextMGBox;            // 188 (R) NeoTFUpdateStatusBar -- engineer
+                                //         multigun bounding-box refresh gate
+                                //         (+5s when a box was drawn, else +3s)
 } enttimes_t;                // 192 bytes
 
 // ---------------------------------------------------------------------------

@@ -43,6 +43,11 @@ void  NTF_InitAnimVars(edict_t *pEntity);
 void  NeoTFKillSkullTrail(edict_t *pEntity);
 int   UTIL_GetArmorClass(edict_t *pEntity);
 int   NeoTFPyroHudTarget(edict_t *pEntity);
+void  NeoTFMedicHeal(edict_t *pEntity);
+void  NeoTFUpdateStatusBar(edict_t *pEntity);
+int   NeoTFPrintMGHealth(edict_t *pEntity, bool bConsole);
+bool  NeoTFIsMultigun(edict_t *pEntity);
+float NeoTFGetEntityHealthPercent(float flHealth, int iMax);
 void  NeoTFPrecacheModels(void);
 void  NeoTFPrecacheSounds(void);
 extern char g_szMapWad[1024];
@@ -5842,4 +5847,286 @@ int NeoTFPyroHudTarget(edict_t *pEntity)
 			return 1;
 	}
 	return 0;
+}
+
+// NeoTFMedicHeal @ 00111ce8 -- called from NeoTFPlayerPreThink for the player
+// being looked AT. Scans for a friendly medic within 80u who is aiming at this
+// player with the medikit out and firing, and if so cures the NeoTF status
+// effects (cryogen freeze, biocannon plague) attached to this player.
+void NeoTFMedicHeal(edict_t *pEntity)
+{
+	CBaseEntity *pFind = NULL;
+	while((pFind = UTIL_FindEntityByClassname(pFind, "player")) != NULL)
+	{
+		edict_t *pMedic = pFind->pev->pContainingEntity;
+		if(!pMedic)
+			continue;
+
+		// Candidate must be a different, live medic within 80u of a live target.
+		bool bCandidate = false;
+		if((pFind->pev->origin - pEntity->v.origin).Length() < 80.0)
+		{
+			if(ENTINDEX(pMedic) != ENTINDEX(pEntity)
+			   && pFind->pev->playerclass == 5      // medic
+			   && !pFind->pev->deadflag)
+				bCandidate = (pEntity->v.deadflag == 0);
+		}
+		if(!bCandidate)
+			continue;
+
+		UTIL_MakeVectors(pFind->pev->v_angle);
+		if(!FInViewCone2(pMedic, pEntity, -0.69999999f))
+			continue;
+
+		// The medic must actually be aiming at this player.
+		UTIL_MakeVectors(pFind->pev->v_angle);
+		Vector vecSrc = pFind->pev->origin + pFind->pev->view_ofs;
+		Vector vecEnd = vecSrc + gpGlobals->v_forward * 80.0;
+		TraceResult tr;
+		UTIL_TraceLine(vecSrc, vecEnd, dont_ignore_monsters, pMedic, &tr);
+		if(tr.pHit != pEntity)
+			continue;
+
+		// ...with the medikit selected, firing, and inside 48u.
+		if((pEntity->v.origin - pFind->pev->origin).Length() > 48.0)
+			continue;
+		if(EntInfo2[ENTINDEX(pMedic)].CurWeapon != 3)
+			continue;
+		if(!(pFind->pev->button & 1))           // IN_ATTACK
+			continue;
+
+		// Cure any NeoTF effect entity parented to this player.
+		CBaseEntity *pEffect = NULL;
+		while((pEffect = UTIL_FindEntityInSphere(pEffect, pEntity->v.origin, 54.0)) != NULL)
+		{
+			const char *cn = STRING(pEffect->pev->classname);
+
+			if(FStrEq(cn, "ntf_freezethrower")
+			   && pFind->pev->team == pEntity->v.team
+			   && pEffect->pev->euser2 == pEntity
+			   && pEffect->pev->health > 1.0)
+			{
+				pEffect->pev->health = -1.0;
+				EntTimes[ENTINDEX(pEntity)].InfectImmune = gpGlobals->time + 4.0;
+				ClientPrint(pMedic, 3, "You cured this player of his cryogen effect");
+				pFind->pev->frags = pFind->pev->frags + 1.0;
+				NeoTFLogTriggerCommand(pMedic, "Medic_Healed_FreezeTBD", pEntity);
+				for(int i = 1; i <= gpGlobals->maxClients; ++i)
+				{
+					edict_t *pClient = INDEXENT(i);
+					if(!pClient) continue;
+					if(FStrEq(STRING(pClient->v.netname), "")) continue;
+					if(pClient->v.team != pEntity->v.team) continue;
+					char s[256];
+					sprintf(s, "%s cured %s's Cryogen Freeze effect.\n",
+					        STRING(pFind->pev->netname), STRING(pEntity->v.netname));
+					ClientPrint(pClient, 1, s);
+				}
+			}
+			else if(FStrEq(cn, "ntf_biocannon_infection")
+			        && pFind->pev->team == pEntity->v.team
+			        && pEffect->pev->euser2 == pEntity
+			        && pEffect->pev->health > 1.0
+			        && pEntity->v.playerclass != 5)
+			{
+				pEffect->pev->health = -1.0;
+				ClientPrint(pMedic, 3, "You cured this player of his Plague infection.");
+				pFind->pev->frags = pFind->pev->frags + 1.0;
+				NeoTFLogTriggerCommand(pMedic, "Medic_Healed_BioCannon_Plague", pEntity);
+				for(int j = 1; j <= gpGlobals->maxClients; ++j)
+				{
+					edict_t *pClient = INDEXENT(j);
+					if(!pClient) continue;
+					if(FStrEq(STRING(pClient->v.netname), "")) continue;
+					if(pClient->v.team != pEntity->v.team) continue;
+					char s[256];
+					sprintf(s, "%s cured %s's Plague infection.\n",
+					        STRING(pFind->pev->netname), STRING(pEntity->v.netname));
+					ClientPrint(pClient, 1, s);
+				}
+			}
+		}
+	}
+}
+
+// NeoTFUpdateStatusBar @ 0010f618 -- drives the status bar for one player:
+// the engineer multigun box, then a "<thing> built by: %p" line for whatever
+// the player (or the entity he is viewing through) is looking at.
+void NeoTFUpdateStatusBar(edict_t *pEntity)
+{
+	int  idx     = ENTINDEX(pEntity);
+	bool bIsSelf = false;
+	char s1[256];
+	s1[0] = 0;
+
+	if(Features & FEAT_MULTIGUN)
+	{
+		// A pending MG health request short-circuits everything else.
+		if(((unsigned char *)&EntInfo[idx].MGFlags)[0])
+		{
+			if(NeoTFPrintMGHealth(pEntity, 0) <= 0)
+				NeoTFSendStatusBarText(pEntity, "", 0, 0);
+			((unsigned char *)&EntInfo[idx].MGFlags)[0] = 0;
+			return;
+		}
+
+		// Engineers get a bounding box drawn around the multigun they own.
+		if(pEntity->v.playerclass == 9 && !NeoTFIsPlayerBot(pEntity))
+		{
+			if(EntTimes[idx].NextMGBox < gpGlobals->time)
+			{
+				bool bDrew = false;
+				edict_t *pFwd = NeoTFFindEntityForward(pEntity);
+				if(pFwd && NeoTFIsMultigun(pFwd) && pFwd->v.euser1 == pEntity)
+				{
+					if(FStrEq(STRING(pFwd->v.classname), "ntf_multigun"))
+						EntInfo2[idx].ForceTouchMG = ENTINDEX(pFwd);
+					else
+						EntInfo2[idx].ForceTouchMG = 0;
+
+					MESSAGE_BEGIN(MSG_ONE_UNRELIABLE, SVC_TEMPENTITY, NULL, pEntity);
+						WRITE_BYTE(31);                                  // TE_BOX
+						WRITE_COORD(pFwd->v.origin.x + pFwd->v.mins.x);
+						WRITE_COORD(pFwd->v.origin.y + pFwd->v.mins.y);
+						WRITE_COORD(pFwd->v.origin.z + pFwd->v.mins.z);
+						WRITE_COORD(pFwd->v.origin.x + pFwd->v.maxs.x);
+						WRITE_COORD(pFwd->v.origin.y + pFwd->v.maxs.y);
+						WRITE_COORD(pFwd->v.origin.z + pFwd->v.maxs.z);
+						WRITE_SHORT(20);
+						WRITE_BYTE(255); WRITE_BYTE(0); WRITE_BYTE(0);
+					MESSAGE_END();
+					bDrew = true;
+				}
+				EntTimes[idx].NextMGBox = gpGlobals->time + (bDrew ? 5.0 : 3.0);
+			}
+		}
+	}
+
+	// Trace 1024u from whatever entity provides this player's view.
+	edict_t *pView = NeoTFPlayerView(pEntity);
+	if(pView == pEntity)
+		bIsSelf = true;
+
+	UTIL_MakeVectors(pView->v.v_angle + pView->v.punchangle);
+	Vector vecSrc = pView->v.origin + pView->v.view_ofs;
+	Vector vecEnd = vecSrc + gpGlobals->v_forward * 1024.0;
+	TraceResult tr;
+	UTIL_TraceLine(vecSrc, vecEnd, dont_ignore_monsters, pView, &tr);
+	if(tr.flFraction == 1.0)
+		return;
+
+	edict_t *pHit = tr.pHit;
+	if(!pHit || !OFFSET(pHit))
+		return;
+
+	// Remember the last player name looked at.
+	if(NeoTFIsPlayer(pHit))
+	{
+		char dest[32];
+		strncpy(dest, STRING(pHit->v.netname), 31);
+		dest[31] = 0;
+		if(strcmp(dest, &EntChar[idx][64]))
+			strcpy(&EntChar[idx][64], dest);
+	}
+
+	// Only describe entities owned by us or by a hostile (non-ally) team --
+	// a spy (8) or medic (5) is exempt from the team test.
+	bool bShow = false;
+	if(!pHit->v.euser1)
+	{
+		bShow = true;
+	}
+	else if(pHit->v.euser1 == pEntity)
+	{
+		bShow = true;
+	}
+	else
+	{
+		int iHitTeam = pHit->v.team;
+		int iMyTeam  = pEntity->v.team;
+		if(iHitTeam != iMyTeam
+		   && pEntity->v.playerclass != 8 && pEntity->v.playerclass != 5
+		   && ((TeamAlly[iMyTeam - 1] >> (iHitTeam - 1)) & 1) == 0)
+			bShow = true;
+	}
+
+	if(bShow || !bIsSelf)
+	{
+		const char *cn = STRING(pHit->v.classname);
+		edict_t *pCredit = pHit->v.euser1;
+		bool bMatched = true;
+
+		if(FStrEq(cn, "ntf_mine"))               strcpy(s1, "\007Landmine built by: %p\007\n");
+		else if(FStrEq(cn, "ntf_sensormine"))    strcpy(s1, "\007Sensormine built by: %p\007\n");
+		else if(FStrEq(cn, "ntf_monster_tripmine")) strcpy(s1, "\007Tripmine built by: %p\007\n");
+		else if(FStrEq(cn, "ntf_teleporter"))    strcpy(s1, "\007Teledisk built by: %p\007\n");
+		else if(FStrEq(cn, "ntf_shield"))        strcpy(s1, "\007Antigrenade pod spawned by: %p\007\n");
+		else if(FStrEq(cn, "ntf_squeak"))        strcpy(s1, "\007Snark spawned by: %p\007\n");
+		else if(FStrEq(cn, "ntf_amlauncher"))    strcpy(s1, "\007Antimissile launcher built by: %p\007\n");
+		else if(FStrEq(cn, "ntf_bouncepad"))     strcpy(s1, "\007Bounce Pad built by: %p\007\n");
+		else if(FStrEq(cn, "ntf_samlauncher"))   strcpy(s1, "\007S.A.M. Launcher built by: %p\007\n");
+		else if(FStrEq(cn, "ntf_hoverboard"))    strcpy(s1, "\007HoverBoard built by: %p\007\n");
+		else if(FStrEq(cn, "ntf_mortar"))        strcpy(s1, "\007Mortar built by: %p\007\n");
+		else if(FStrEq(cn, "ntf_mortarmarker"))  strcpy(s1, "\007Mortar Marker built by: %p\007\n");
+		else if(FStrEq(cn, "ntf_shuriken"))      strcpy(s1, "\007SaberDisc launched by by: %p\007\n");
+		else if(FStrEq(cn, "ntf_ladder"))        strcpy(s1, "\007Beam Ladder built by: %p\007\n");
+		else if(FStrEq(cn, "ntf_airpod"))        strcpy(s1, "\007Airpod built by: %p\007\n");
+		else if(FStrEq(cn, "ntf_hw_powerup"))    strcpy(s1, "\007PowerUp deployed by: %p\007\n");
+		else if(UTIL_IsSubstring(cn, "ntf_llamacage", 1)) strcpy(s1, "\007Llamacage built by: %p\007\n");
+		else if(FStrEq(cn, "ntf_reconremote"))
+		{
+			strcpy(s1, "\007Aircraft remote launched by: %p\007\n");
+			pCredit = pHit->v.owner;
+		}
+		else
+		{
+			// Any multigun variant reports its own health instead.
+			bMatched = false;
+			for(int t = 0; t <= 8; ++t)
+			{
+				if(FStrEq(cn, NeoTFMGType[t]))
+				{
+					char s[128];
+					strcpy(s1, "\007Multigun built by: %p\007\n");
+					sprintf(s, " Health: %.f%%%%",
+					        (double)NeoTFGetEntityHealthPercent(pHit->v.health, 400));
+					strcat(s1, s);
+					bMatched = true;
+					break;
+				}
+			}
+			if(!bMatched && !bIsSelf && FStrEq(cn, "player"))
+			{
+				strcpy(s1, "\007Target: %p\007\n");
+				pCredit = pHit;
+				bMatched = true;
+			}
+		}
+
+		if(bMatched && s1[0])
+			EntInfo2[idx].unk_12 = pCredit ? ENTINDEX(pCredit) : 0;
+	}
+
+	if(s1[0])
+	{
+		// Unchanged text just refreshes the hold timer.
+		if(!strcmp(s1, &EntChar[idx][128]))
+		{
+			EntTimes[idx].LastStatusBar = gpGlobals->time + 1.0;
+		}
+		else
+		{
+			NeoTFSendStatusBarText(pEntity, s1, 1, 2);
+			NeoTFSendStatusValue(pEntity, 0, 0, EntInfo2[idx].unk_12);
+		}
+		return;
+	}
+
+	// Nothing under the crosshair: let a held line expire.
+	if(EntTimes[idx].StatusBarA > gpGlobals->time - 1.0
+	   && EntTimes[idx].StatusBarB < EntTimes[idx].StatusBarA)
+	{
+		NeoTFSendStatusBarText(pEntity, EntChar[idx], 0, 2);
+		EntTimes[idx].StatusBarB = 1000000000.0;
+	}
 }
