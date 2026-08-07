@@ -195,7 +195,7 @@ extern void  NeoTFKillThisPlayer(edict_t *pEntity, int iReason);
 extern float NeoTFGetPlayerDamage(edict_t *pEntity, float flDamage, bool a, bool b, bool c);
 extern void  NeoTFExecClientCommand(edict_t *pEntity, char *pszCommand);
 extern int   GetTFCBuildingType(edict_t *pEntity);
-extern void  NTF_DmgTFCBuilding(edict_t *pEntity, float flDamage, int iType);
+extern float NTF_DmgTFCBuilding(edict_t *pEntity, float flDamage, int iType);
 extern void  NTF_DmgNeoTFBuilding(edict_t *pEntity, float flDamage);
 extern int   ntfMsgIdHideWeapon;
 extern void  m_DispatchSpawn(edict_t *pEntity);

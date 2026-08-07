@@ -2720,10 +2720,94 @@ int NeoTFStartFrame(void)
 			}
 		}
 
-		// TODO(1.9 port): the ntf_apachenuke detonation + radiation sweep from
-		// this same gate (guarded by FEAT_ADMIN|FEAT_EXCLUSIVE) is NOT ported --
-		// see 00102f18. It needs ntf_apachenuke / ntf_apachenuke_radiation
-		// handling and the nuke explosion sprite index.
+		// ---- ntf_apachenuke detonation + radiation sweep ---------------------
+		// 00103532: mov eax,Features / and eax,80080000h / cmp eax,80080000h --
+		// both bits must be set, so this is an == test and not a plain mask test.
+		if((Features & (FEAT_ADMIN | FEAT_EXCLUSIVE)) == (FEAT_ADMIN | FEAT_EXCLUSIVE))
+		{
+			// Declared at block scope: neotf.h does not carry these and both are
+			// defined further down this file, after NeoTFStartFrame.
+			extern bool  NeoTFNoBuildAreas(edict_t *pEntity, int iSize);   // 0010e76c
+			extern bool  UTIL_IsInRespawn(edict_t *pEntity, int iMaxDist); // 0012c9a4
+			extern char *UTIL_dtos1(int d);
+
+			CBaseEntity *pNuke = NULL;
+			while((pNuke = UTIL_FindEntityByClassname(pNuke, "ntf_apachenuke")) != NULL)
+			{
+				// 00103558: fld health / fsub time / fld1 / fcompp, mask 0x05 with
+				// no cmp and a jnz out, so the body runs on 1.0 >= (health - time).
+				// The nuke parks its detonation stamp in pev->health.
+				if(pNuke->pev->health - gpGlobals->time > 1.0)
+					continue;
+				if(pNuke->pev->iuser2)          // 00103571: fires once
+					continue;
+				pNuke->pev->iuser2 = 1;
+
+				MESSAGE_BEGIN( MSG_BROADCAST, SVC_TEMPENTITY );
+					WRITE_BYTE( TE_EXPLOSION );
+					WRITE_COORD(pNuke->pev->origin.x);
+					WRITE_COORD(pNuke->pev->origin.y);
+					WRITE_COORD(pNuke->pev->origin.z + 200.0);
+					WRITE_SHORT(precached_models[PMDL_BLAST]);
+					WRITE_BYTE( 200 );          // scale
+					WRITE_BYTE( 8 );            // framerate
+					WRITE_BYTE( 12 );           // flags
+				MESSAGE_END();
+
+				int iLife = 120;                // 00103649
+				edict_t *pRad = CREATE_NAMED_ENTITY(MAKE_STRING("trigger_hurt"));
+				NeoTFSetEntKeyValue(pRad, "damagetype", UTIL_dtos1(DMG_RADIATION));
+				NeoTFSetEntKeyValue(pRad, "deathtype", "ntf_apachenuke_radiation");
+				pRad->v.netname = MAKE_STRING("ntf_apachenuke_radiation");
+				m_DispatchSpawn(pRad);          // 001036aa
+
+				// 001036b2: cmp byte [pev+118h],0 / jge -- a signed test of the low
+				// byte of effects, i.e. "is EF_NODRAW set", then clear just it.
+				if(pRad->v.effects & EF_NODRAW)
+					pRad->v.effects &= ~EF_NODRAW;
+
+				pRad->v.euser1 = pNuke->pev->owner;
+				// 001036d6..00103700: the yaw is copied out of the nuke's v_angle
+				// and pitch/roll are then zeroed. GCC interleaved the stores; the
+				// net effect is (0, v_angle.y, 0).
+				pRad->v.angles = pNuke->pev->v_angle;
+				pRad->v.angles.x = 0;
+				pRad->v.angles.z = 0;
+				pRad->v.dmg = 25.0;
+
+				SET_MODEL(pRad, "sprites/laserdot.spr");
+				NEOFLAG(pRad, 3);
+				pRad->v.renderamt  = 128.0;
+				pRad->v.scale      = 8.0;
+				pRad->v.effects   |= EF_INVLIGHT;
+				pRad->v.rendermode = kRenderGlow;
+				pRad->v.renderfx   = kRenderFxNoDissipation;
+				pRad->v.origin     = pNuke->pev->origin;
+				UTIL_SetSize(&pRad->v, Vector(-100, -100, 0), Vector(100, 100, 32));
+				pRad->v.spawnflags |= (1<<30);  // 001037bf
+
+				if(NeoTFNoBuildAreas(pRad, 64) || UTIL_IsInRespawn(pRad, 512))
+				{
+					pRad->v.dmg = -5.0;         // 001037ed
+					iLife = 5;
+				}
+				pRad->v.fuser1 = (float)iLife + gpGlobals->time;   // 00103803
+			}
+
+			// Expire the radiation clouds. 00103847: and ah,45h / dec ah /
+			// cmp ah,40h / jnb skips while fuser1 > time, so the kill runs on
+			// fuser1 <= time.
+			CBaseEntity *pCloud = NULL;
+			while((pCloud = UTIL_FindEntityByString(pCloud, "netname", "ntf_apachenuke_radiation")) != NULL)
+			{
+				if(pCloud->pev->fuser1 > gpGlobals->time)
+					continue;
+				UTIL_LogPrintf("[NEOTF] Killing \"%s\" Owner UserID: %d \n",
+				               STRING(pCloud->pev->netname),
+				               GETPLAYERUSERID(pCloud->pev->euser1));
+				pCloud->pev->flags |= FL_KILLME;
+			}
+		}
 
 		NextEntityCheck = gpGlobals->time + 0.1;
 	}
@@ -3755,14 +3839,14 @@ CBaseEntity *GetClosestFriendly(CBaseEntity *pLooker, const Vector &vecOrigin, f
 }
 
 // NTF_DmgTFCBuilding @ 000c61f4 -- damage a TFC building via a temporary trigger_hurt.
-void NTF_DmgTFCBuilding(edict_t *pEntity, float flDamage, int bGibs)
+float NTF_DmgTFCBuilding(edict_t *pEntity, float flDamage, int bGibs)
 {
 	if(!pEntity || !(*g_engfuncs.pfnEntOffsetOfPEntity)(pEntity) || pEntity->free)
-		return;
+		return 0.0;
 	const char *cn = STRING(pEntity->v.classname);
 	if(!FStrEq(cn,"building_sentrygun") && !FStrEq(cn,"building_sentrygun_base")
 	   && !FStrEq(cn,"building_dispenser") && !FStrEq(cn,"building_teleporter"))
-		return;
+		return 0.0;
 
 	edict_t *pTarget = NULL;
 	float flHealth = 0.0;
@@ -3782,7 +3866,7 @@ void NTF_DmgTFCBuilding(edict_t *pEntity, float flDamage, int bGibs)
 
 	float flCap = 5.0;
 	if(flHealth > 5.0) flCap = flHealth;
-	if(!pTarget) return;
+	if(!pTarget) return 0.0;
 
 	if(flDamage < flCap)
 	{
@@ -3791,6 +3875,12 @@ void NTF_DmgTFCBuilding(edict_t *pEntity, float flDamage, int bGibs)
 	else
 	{
 		Vector vecOrigin = VecBModelOrigin(pTarget);
+		// 000c63a1..000c63bb: the hurt volume is not built at the building's own
+		// height -- z is replaced by RANDOM_LONG(0,999) + 9000.0 (the constant is
+		// an 8-byte double at 0013DB40, added with fadd qword) so the temporary
+		// trigger_hurt lives in unused space far above the map. Only the .z of the
+		// local copy is overwritten; the gib call below re-reads VecBModelOrigin.
+		vecOrigin.z = (float)((double)RANDOM_LONG(0, 999) + 9000.0);
 		edict_t *pHurt = CREATE_NAMED_ENTITY(MAKE_STRING("trigger_hurt"));
 		pHurt->v.dmg = flCap;
 		pHurt->v.origin = vecOrigin;
@@ -3798,11 +3888,12 @@ void NTF_DmgTFCBuilding(edict_t *pEntity, float flDamage, int bGibs)
 		UTIL_SetSize(&pHurt->v, Vector(-2,-2,-1), Vector(2,2,1));
 		pHurt->v.spawnflags |= (1<<30);
 		NeoTFSetEntKeyValue(pHurt, "deathtype", "worldspawn");
-		DispatchSpawn(pHurt);
+		// 000c648b / 000c64f3 / 000c6503: Metamod wrappers, not Dispatch*.
+		m_DispatchSpawn(pHurt);
 		UTIL_SetOrigin(&pHurt->v, pHurt->v.origin);
 		UTIL_SetSize(&pHurt->v, Vector(2,2,1), Vector(-2,-2,-1));
-		DispatchTouch(pHurt, pTarget);
-		DispatchUse(pHurt, pTarget);
+		m_DispatchTouch(pHurt, pTarget);
+		m_DispatchUse(pHurt, pTarget);
 		pHurt->v.flags |= FL_KILLME;
 	}
 
@@ -3811,6 +3902,13 @@ void NTF_DmgTFCBuilding(edict_t *pEntity, float flDamage, int bGibs)
 		Vector vecOrigin = VecBModelOrigin(pTarget);
 		UTIL_ComputerGibs(vecOrigin, 352.0, 3, 10.0);
 	}
+
+	// Returns max(5.0, pre-damage health): flt_13DB38 is 5.0 and 000C6342-
+	// 000C635E keeps whichever of the two is larger in var_34, which the
+	// epilogue loads into st0 (000C6548 / 000C61E1). Every reject path does
+	// fldz instead. No caller reads it, but g++ 2.x does not mangle the
+	// return type, so `void` here was indistinguishable from the truth.
+	return flCap;
 }
 
 // ComW @ 000b0eec -- command word equals argv(0). (Global; ntf_admin.cpp has its own static.)
@@ -4021,7 +4119,8 @@ edict_t *NTF_SpawnRocket(const Vector &vecOrigin, const Vector &vecDir, int iDam
 	edict_t *pRocket = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
 	if(!pRocket || !(*g_engfuncs.pfnEntOffsetOfPEntity)(pRocket))
 		return NULL;
-	DispatchSpawn(pRocket);
+	// 000cafb5: the Metamod wrapper, not DispatchSpawn.
+	m_DispatchSpawn(pRocket);
 	pRocket->v.origin = vecOrigin;
 	pRocket->v.owner = pOwner;
 	pRocket->v.dmg = (float)iDamage;
@@ -4230,7 +4329,8 @@ edict_t *NTF_BeamCreate(const char *pszSprite, int iWidth)
 	pBeam->v.model = MAKE_STRING(pszSprite);
 	pBeam->v.modelindex = PRECACHE_MODEL((char *)pszSprite);
 	pBeam->v.scale = (float)iWidth;
-	DispatchSpawn(pBeam);
+	// 000c7737: 1.9 routes the spawn through the Metamod wrapper, not DispatchSpawn.
+	m_DispatchSpawn(pBeam);
 	NEOFLAG(pBeam, 3);
 	return pBeam;
 }
@@ -4875,19 +4975,18 @@ void UTIL_TraceBleed(edict_t *pEntity, float flDamage, const Vector &vecDir, Tra
 }
 
 // NTF_DmgTFCBuilding @ 000c5f3c -- 5-arg form: damage a building crediting an attacker/weapon.
-void NTF_DmgTFCBuilding(edict_t *pEntity, float flDamage, int bGibs, edict_t *pAttacker, const char *pszWeapon)
+float NTF_DmgTFCBuilding(edict_t *pEntity, float flDamage, int bGibs, edict_t *pAttacker, const char *pszWeapon)
 {
 	if(!pEntity || !OFFSET(pEntity) || pEntity->free)
-		return;
+		return 0.0;
 	if(!pAttacker || pAttacker == pEntity)
 	{
-		NTF_DmgTFCBuilding(pEntity, flDamage, bGibs);
-		return;
+		return NTF_DmgTFCBuilding(pEntity, flDamage, bGibs);
 	}
 	const char *cn = STRING(pEntity->v.classname);
 	if(!FStrEq(cn,"building_sentrygun") && !FStrEq(cn,"building_sentrygun_base")
 	   && !FStrEq(cn,"building_dispenser") && !FStrEq(cn,"building_teleporter"))
-		return;
+		return 0.0;
 	const char *pszDeath = pszWeapon ? pszWeapon : "grenade";
 
 	edict_t *pTarget = NULL;
@@ -4916,7 +5015,8 @@ void NTF_DmgTFCBuilding(edict_t *pEntity, float flDamage, int bGibs, edict_t *pA
 		else
 		{
 			edict_t *pHurt = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-			DispatchSpawn(pHurt);
+			// 000c611d: Metamod wrapper, not DispatchSpawn.
+			m_DispatchSpawn(pHurt);
 			pHurt->v.dmg = flDamage;
 			pHurt->v.origin = VecBModelOrigin(pTarget);
 			pHurt->v.velocity = g_vecZero;
@@ -4924,11 +5024,19 @@ void NTF_DmgTFCBuilding(edict_t *pEntity, float flDamage, int bGibs, edict_t *pA
 			pHurt->v.effects |= EF_NODRAW;
 			pHurt->v.nextthink = gpGlobals->time;
 			pHurt->v.classname = MAKE_STRING(pszDeath);
-			DispatchTouch(pHurt, pTarget);
+			// 000c61a6: Metamod wrapper, not DispatchTouch.
+			m_DispatchTouch(pHurt, pTarget);
 		}
 		if(bGibs)
 			UTIL_ComputerGibs(VecBModelOrigin(pTarget), 352.0, 3, 10.0);
 	}
+
+	// Returns max(5.0, pre-damage health): flt_13DB38 is 5.0 and 000C6342-
+	// 000C635E keeps whichever of the two is larger in var_34, which the
+	// epilogue loads into st0 (000C6548 / 000C61E1). Every reject path does
+	// fldz instead. No caller reads it, but g++ 2.x does not mangle the
+	// return type, so `void` here was indistinguishable from the truth.
+	return flCap;
 }
 
 // NTF_FireBullets @ 000c66b4 -- fire cShots bullets in a spread cone, applying NeoTF

@@ -1993,6 +1993,11 @@ bool NeoTFDisplacerThink(edict_t *pEntity)
 // ===========================================================================
 bool NeoTFDisplacerTeleportThink(edict_t *pEntity)
 {
+	// 000d544a calls m_DispatchSpawn__FP7edict_s, the Metamod dispatch wrapper
+	// (ntf_admin.cpp). ntf_multigun.h does not declare it and this file does not
+	// include ntf_admin.h, so declare it here as the tree does elsewhere.
+	extern void m_DispatchSpawn(edict_t *pEntity);
+
 	edict_t *pVictim = pEntity->v.euser2;
 	edict_t *pBomb;
 	int zOfs = 36;
@@ -2009,6 +2014,11 @@ bool NeoTFDisplacerTeleportThink(edict_t *pEntity)
 	if(FNullEnt(pEntity->v.euser2) || pEntity->v.euser2->free) bDone = true;
 	if(!bDone)
 	{
+		// 000d52ea: fld dword ptr flt_13F280 / fcomp health / and ah,5 / jz.
+		// The slot is a 4-byte float -- read as f64 it aliases the next slot and
+		// looks like a tiny fraction. Mask 0x05 with no cmp is ">=", so the jump
+		// out is taken on (const >= health): the pass condition is health above
+		// the constant, which is NTF_MG_ADDONHEALTH.
 		if(FNullEnt(pEntity->v.euser1)
 			|| pEntity->v.euser1->free
 			|| pEntity->v.health <= NTF_MG_ADDONHEALTH
@@ -2079,7 +2089,8 @@ bool NeoTFDisplacerTeleportThink(edict_t *pEntity)
 		pEntity->v.euser2->v.origin = pEntity->v.vuser1;
 
 	pBomb = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-	DispatchSpawn(pBomb);
+	// 000d544a: Metamod wrapper, not DispatchSpawn.
+	m_DispatchSpawn(pBomb);
 
 	if(!FNullEnt(pEntity->v.euser1)
 		&& !pEntity->v.euser1->free

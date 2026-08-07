@@ -699,15 +699,30 @@ edict_t *FindPlayerByName(const char *pszName)
 //
 // Returns the row in the NeoTF dev-team table matching this auth id, or -1.
 // The table is a 4-entry array of {authid, name, position} triples (the
-// binary walks off_14D924 in strides of 3 pointers for indices 0..3). The
-// actual dev STEAM ids live in .rodata and are NOT reproduced here -- fill
-// szNTFDevTeam in once you decide whether to keep the feature.
+// binary walks off_14D924 in strides of 3 pointers for indices 0..3).
+//
+// The binary's table is the OBJECT symbol szSteamDev_Team @ 0014d920, size 48
+// == 4 rows of {name, authid, position} char*. It is split into three parallel
+// arrays here; the row order and the contents are verbatim from .rodata. (The
+// six-row WONID table szDev_Team @ 0014d8c0 is only reachable from the 1.6-era
+// neotf_checkdev command, which 1.9.0 no longer registers.)
 //-----------------------------------------------------------------------------
 #define NTF_DEV_TEAM_SIZE 4
 
-const char *szNTFDevTeamID[NTF_DEV_TEAM_SIZE]   = { "", "", "", "" };
-const char *szNTFDevTeamName[NTF_DEV_TEAM_SIZE] = { "", "", "", "" };
-const char *szNTFDevTeamPos[NTF_DEV_TEAM_SIZE]  = { "", "", "", "" };
+const char *szNTFDevTeamID[NTF_DEV_TEAM_SIZE] =
+{
+	"STEAM_0:0:121291", "STEAM_0:1:100830", "STEAM_0:1:852390", "STEAM_0:0:4303594"
+};
+const char *szNTFDevTeamName[NTF_DEV_TEAM_SIZE] =
+{
+	"[NeoTF|DEV]TFCNMuskrat ", "[NeoTF|DEV]SpannerSpammer-[AoE]-",
+	"[NeoTF|DEV]Tman", "[NeoTF|DEV]Maelstrom"
+};
+const char *szNTFDevTeamPos[NTF_DEV_TEAM_SIZE] =
+{
+	"Help System Designer / FAQ Author", "Senior Game Designer / Coder",
+	"Game Designer / Coder", "Senior Game Designer / Coder"
+};
 
 int NTF_GetDevIndex(const char *pszAuthID)
 {
@@ -2997,6 +3012,13 @@ void NeoTFConsoleOutput(edict_t *pEntity, char *pszText){
 // NeoTFWriteMsg @ 000891d8
 //
 // Two lines per message: "to,fromid,fromname" then the body.
+//
+// The path is spelt out here rather than taken from NTF_MSGFILE because the
+// binary carries the literal inside this function's own .rodata references
+// (000891F5 pushes "tfc/addons/NeoTF/data/ntf_messages.dat", 000891FA "w").
+// It is a forward-slash path on both platforms: NeoTFReadAuthList @ 00088c50
+// right above opens "tfc/addons/NeoTF/ntf_users.ini" the same way, and unlike
+// h_export.cpp's config loader there is no __linux__ split anywhere near it.
 //-----------------------------------------------------------------------------
 void NeoTFWriteMsg(void)
 {
@@ -3004,10 +3026,11 @@ void NeoTFWriteMsg(void)
 	ntfmsg_t	*msg;
 	char		tString[1024];
 
-	fp = fopen(NTF_MSGFILE, "w");
+	fp = fopen("tfc/addons/NeoTF/data/ntf_messages.dat", "w");
 	if(!fp)
 	{
-		UTIL_LogPrintf("[NEOTF] Failed to open '%s' for writing!\n", NTF_MSGFILE);
+		UTIL_LogPrintf("[NEOTF] Failed to open '%s' for writing!\n",
+		               "tfc/addons/NeoTF/data/ntf_messages.dat");
 		return;
 	}
 
@@ -3045,11 +3068,13 @@ void NeoTFReadMsg(void)
 	}
 	ntf_msglist = NULL;
 
-	fp = fopen(NTF_MSGFILE, "r");
+	// 000892FF / 00089304 -- same literal path as NeoTFWriteMsg, mode "r".
+	fp = fopen("tfc/addons/NeoTF/data/ntf_messages.dat", "r");
 	if(!fp)
 	{
 		if(Features & FEAT_DEVMODE)
-			UTIL_LogPrintf("[NEOTF] Failed to open '%s' for reading!\n", NTF_MSGFILE);
+			UTIL_LogPrintf("[NEOTF] Failed to open '%s' for reading!\n",
+			               "tfc/addons/NeoTF/data/ntf_messages.dat");
 		return;
 	}
 
@@ -4852,6 +4877,522 @@ static bool NTF_AdminMapEntCommands(edict_t *pEntity)
 
 
 //=============================================================================
+//  MONSTER / VEHICLE SPAWN ARMS OF NeoTF_AdminCommands
+//
+//  Seven more arms of the same if-chain, 000a206f .. 000a4a9e, in the binary's
+//  own order:
+//      ntf_cycler        000a206f      ntf_tentacle_maw  000a36cc
+//      ntf_xen_tree      000a257c      ntf_tanklaser     000a3f0e
+//      ntf_barnacle      000a29e1      ntf_tank          000a44d3
+//      ntf_tentacle      000a3038
+//  The neotf_kill_* / neotf_killall_* pairs interleaved with them in the
+//  binary are in g_NTFRemoveCmds above.
+//
+//  Unlike the ntf_item_* family these do NOT share a placement helper: each
+//  arm traces differently (the barnacle wants a ceiling, the tanks want a
+//  floor that is worldspawn, the tentacles want head-room), so each is written
+//  out. Returns true when the command word was handled.
+//=============================================================================
+
+// ntf_monsters.h cannot be included in this TU (its ENT/OFFSET-adjacent
+// helpers collide with the SDK util.h already here), so the five spawners are
+// declared file-locally. Each signature is settled against the shipped
+// mangled symbol, not against ntf_monsters.h.
+extern edict_t *NTF_CreateCycler(edict_t *pOwner, const Vector &vecOrigin,
+                                 const Vector &vecAngles,
+                                 const Vector &vecVelocity, int iModel);
+                                              // 000dfc84 __FP7edict_sRC6VectorN21i
+extern edict_t *NTF_CreateBarnacle(edict_t *pOwner, const Vector &vecOrigin,
+                                   const Vector &vecAngles);
+                                              // 000cc784 __FP7edict_sRC6VectorT1
+extern edict_t *NTF_CreateTentacle(edict_t *pOwner, const Vector &vecOrigin,
+                                   const Vector &vecAngles, int iTapSound,
+                                   float flSweepArc, bool bInvulnerable);
+                                              // 000da784 __FP7edict_sRC6VectorT1ifb
+extern bool NTF_CreateTankGroup(edict_t *pOwner, const Vector &vecOrigin,
+                                int iTeam, bool bTakeDamage);
+                                              // 000e0140 __FP7edict_sRC6Vectorib
+extern bool NTF_CreateTankLaserGroup(edict_t *pOwner, const Vector &vecOrigin,
+                                     int iTeam, bool bTakeDamage);
+                                              // 000e0f78 __FP7edict_sRC6Vectorib
+
+// util.cpp defines this one but no header declares it; it is NOT the
+// dll.h FVisible(const Vector &, edict_t *), it is the vector-to-vector form.
+extern bool FVisible(const Vector &vecOrigin, const Vector &vecDest,
+                     bool bIgnoreWater);      // 0012a150 __FRC6VectorT0b
+
+//-----------------------------------------------------------------------------
+//  NTF_AdminSpawnTank
+//
+//  The shared body of ntf_tanklaser @ 000a3f0e and ntf_tank @ 000a44d3. In the
+//  binary the two arms are copies of one another, differing only in the
+//  classname they count, the log tag, the spawn-failure line and which group
+//  builder they call; every constant and every branch below is identical in
+//  both. VAs quoted are from the tanklaser arm.
+//-----------------------------------------------------------------------------
+static void NTF_AdminSpawnTank(edict_t *pEntity, bool bLaser)
+{
+	TraceResult	tr;
+	Vector		vecSrc;
+	Vector		vecSpot;
+	int			iTeam;
+	bool		bTakeDamage;
+
+	// 000a3f6a -- the count is of the func_ entity, not of the ntf_ netname
+	// the kill commands use, so map-placed tanks count against the limit.
+	if(UTIL_GetEntityCount((char *)(bLaser ? "func_tanklaser" : "func_tank")) > 7)
+	{
+		NeoTFNoSpamTalkEntity(pEntity, "ERROR: Max Tank limit reached.\n");
+		return;
+	}
+
+	UTIL_MakeVectors(pEntity->v.v_angle);				// 000a3f90
+
+	// 000a3f9a -- 64 units along the flattened view forward, then straight
+	// down 4096 (000a4031).
+	vecSrc = pEntity->v.origin + Vector(gpGlobals->v_forward.x * 64,
+	                                    gpGlobals->v_forward.y * 64, 0);
+	UTIL_TraceLine(vecSrc, vecSrc + Vector(0, 0, -4096),
+	               dont_ignore_monsters, pEntity, &tr);
+
+	// 000a40dd -- the clearance box is tested 16 units above whatever the
+	// downward trace hit, but never higher than where the trace started.
+	// 000a4104 is `and ah,45 / jnz` with no cmp: strictly greater.
+	vecSpot   = tr.vecEndPos;
+	vecSpot.z = tr.vecEndPos.z + 16;
+	if(vecSpot.z > vecSrc.z)
+		vecSpot.z = vecSrc.z;
+
+	// 000a411f: and ah,45 / jnz  ==  require 1.0 > flFraction, i.e. the trace
+	// must have hit something; 000a414b requires that something to be the
+	// world, so tanks cannot be dropped on a func_ brush or on a player.
+	if(!(tr.flFraction < 1.0)
+	   || !tr.pHit
+	   || strcmp(STRING(tr.pHit->v.classname), "worldspawn")
+	   || !UTIL_CheckBox(vecSpot, Vector(32, 32, 16)))	// 000a418e / 000a41a0
+	{
+		NeoTFNoSpamTalkEntity(pEntity, "ERROR: Cannot place Tank here.\n");
+		return;
+	}
+
+	iTeam       = pEntity->v.team;						// 000a41c9
+	bTakeDamage = false;
+
+	if(Cmd_Argc() > 1)									// 000a41d4
+		iTeam = (int)NTF_SetInputLimits(
+			(float)strtol(Cmd_Argv(1), NULL, 10), 0, 4);
+	if(Cmd_Argc() == 3)									// 000a42d0
+		bTakeDamage = ((int)NTF_SetInputLimits(
+			(float)strtol(Cmd_Argv(2), NULL, 10), 0, 1) != 0);
+
+	// 000a43e8 -- built at the raw trace endpoint, NOT at the raised vecSpot
+	// the clearance box was tested against.
+	if(bLaser ? NTF_CreateTankLaserGroup(pEntity, tr.vecEndPos, iTeam, bTakeDamage)
+	          : NTF_CreateTankGroup(pEntity, tr.vecEndPos, iTeam, bTakeDamage))
+		NeoTFLogCommand(pEntity,
+			(char *)(bLaser ? "ntf_spawned_tanklaser" : "ntf_spawned_tank"));
+	else
+		NeoTFNoSpamTalkEntity(pEntity,
+			(char *)(bLaser ? "ERROR spawning TankLaser.\n"
+			                : "ERROR spawning Tank.\n"));
+}
+
+//-----------------------------------------------------------------------------
+//  NTF_AdminMonsterCommands
+//-----------------------------------------------------------------------------
+static bool NTF_AdminMonsterCommands(edict_t *pEntity)
+{
+	TraceResult	tr;
+	TraceResult	tr2;
+	Vector		vecSrc;
+	Vector		vecEnd;
+	Vector		vecSpot;
+	Vector		vecOrigin;
+	Vector		vecAngles;
+	edict_t		*pEnt;
+	char		tString[256];
+	int			i;
+
+	// ntf_cycler <x> <y> <z> <type>						@ 000a206f
+	//
+	// The one arm here with no feature-cvar gate at all.
+	if(ComW("ntf_cycler") && Cmd_Argc() == 5)
+	{
+		Vector	vecVelocity;
+		int		iType;
+
+		if(!NeoTFIsAuthorized(pEntity, AUTH_MAPENT))
+			return true;
+		NeoTFLogCommand(pEntity, "create_cycler");
+
+		// 000a20bd .. 000a22e1 -- four strtol()s; the first three are widened
+		// straight into the origin, so this arm never traces.
+		vecOrigin.x = (float)strtol(Cmd_Argv(1), NULL, 10);
+		vecOrigin.y = (float)strtol(Cmd_Argv(2), NULL, 10);
+		vecOrigin.z = (float)strtol(Cmd_Argv(3), NULL, 10);
+		iType       = strtol(Cmd_Argv(4), NULL, 10);
+
+		// 000a2383 -- pev->angles.y, not v_angle.y ("spawns with the yaw
+		// angle as the admin").
+		vecAngles = Vector(0, pEntity->v.angles.y, 0);
+		UTIL_MakeVectors(vecAngles);
+
+		// 000a23d0 -- only the player/Gordon models 1..10 get a launch
+		// velocity, and 000a23e4 multiplies gpGlobals->v_up (+0x34), not
+		// v_forward, by the -1800 at 000a23de: it is a straight drop.
+		if(iType != 0 && iType <= 10)
+			vecVelocity = gpGlobals->v_up * -1800;
+		else
+			vecVelocity = g_vecZero;
+
+		pEnt = NTF_CreateCycler(pEntity, vecOrigin, vecAngles, vecVelocity, iType);
+		if(!pEnt)
+			return true;
+		if(iType == 0 || iType > 10)			// 000a247d / 000a2481
+			return true;
+
+		// 000a2486 -- nudge up one unit, then let the engine settle it. A
+		// cycler that cannot be dropped is stuck in the world and is killed.
+		pEnt->v.origin.z += 1;
+		if(!DROP_TO_FLOOR(pEnt))				// 000a249d
+		{
+			sprintf(tString, "Spawn Error: Removing Cycler stuck in world.\n");
+			SERVER_PRINT(tString);				// 000a24bd
+			UTIL_LogPrintf(tString);
+			pEnt->v.flags |= FL_KILLME;			// 000a24cb -- flags byte 3, 0x40
+		}
+		return true;
+	}
+
+	// ntf_xen_tree											@ 000a257c
+	if(ComW("ntf_xen_tree") && (Features2 & FEAT2_XENTREE))
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_MAPENT))
+			return true;
+
+		if(UTIL_GetEntityCount("xen_tree") > 23)			// 000a25c5 -- 0x17
+		{
+			NeoTFNoSpamTalkEntity(pEntity, "ERROR: Max Xen Tree limit reached.\n");
+			return true;
+		}
+
+		UTIL_MakeVectors(pEntity->v.v_angle);				// 000a25e3
+		vecSrc = pEntity->v.origin;
+		// 000a2614 -- 96 forward, flattened (the Z offset is a literal 0).
+		vecEnd = vecSrc + Vector(gpGlobals->v_forward.x * 96,
+		                         gpGlobals->v_forward.y * 96, 0);
+		UTIL_TraceLine(vecSrc, vecEnd, dont_ignore_monsters, pEntity, &tr);
+
+		// 000a273f: and ah,44 / xor ah,40 / jnz  ==  flFraction != 1.0
+		if(tr.flFraction != 1.0)
+		{
+			NeoTFNoSpamTalkEntity(pEntity, "> Not enough room to build here.\n");
+			return true;
+		}
+
+		// 000a26b1 / 000a2772 -- the box is checked 58 units up and is a
+		// full 188 tall, which is what makes the tree need so much headroom.
+		vecSpot = tr.vecEndPos + Vector(0, 0, 58);
+		if(!UTIL_CheckBox(vecSpot, Vector(32, 32, 188)))
+		{
+			NeoTFNoSpamTalkEntity(pEntity, "> Not enough room to build here.\n");
+			return true;
+		}
+
+		NeoTFLogCommand(pEntity, "ntf_xen_tree");
+
+		// 000a27cf -- no NULL check on the new edict anywhere in this arm.
+		pEnt = CREATE_NAMED_ENTITY(MAKE_STRING("xen_tree"));
+		pEnt->v.spawnflags |= (1 << 30);					// 000a27dc
+
+		vecAngles = Vector(0, pEntity->v.angles.y, 0);		// 000a27e3
+		UTIL_MakeVectors(vecAngles);						// 000a281c
+		pEnt->v.angles = vecAngles;
+
+		// 000a284a / 000a285d -- 64 forward and 36 DOWN, measured from the
+		// admin, not from the trace endpoint the box was tested at.
+		pEnt->v.origin = pEntity->v.origin
+		               + Vector(gpGlobals->v_forward.x * 64,
+		                        gpGlobals->v_forward.y * 64, -36);
+
+		m_DispatchSpawn(pEnt);								// 000a2900
+		pEnt->v.euser1 = pEntity;							// 000a2905
+		NEOFLAG(pEnt, 3);									// 000a2911
+		return true;
+	}
+
+	// ntf_barnacle											@ 000a29e1
+	if(ComW("ntf_barnacle") && (Features2 & FEAT2_BARNACLE))
+	{
+		CBaseEntity	*pCEnt;
+		Vector		vecCeiling;
+		bool		bTooClose = false;		// var_3EE9
+		bool		bPlaceOK  = false;		// var_3EEB
+
+		if(!NeoTFIsAuthorized(pEntity, AUTH_MAPENT))
+			return true;
+
+		if(UTIL_GetEntityCount("ntf_monster_barnacle") > 31)	// 000a2a2a -- 0x1F
+		{
+			NeoTFNoSpamTalkEntity(pEntity, "ERROR: Max Barnacle limit reached.\n");
+			return true;
+		}
+
+		// 000a2a57 -- aim is v_angle + punchangle from the eye position, and
+		// the reach is a map-crossing 8192 (000a2b03).
+		UTIL_MakeVectors(pEntity->v.v_angle + pEntity->v.punchangle);
+		vecSrc = pEntity->v.origin + pEntity->v.view_ofs;
+		vecEnd = vecSrc + gpGlobals->v_forward * 8192;
+		UTIL_TraceLine(vecSrc, vecEnd, dont_ignore_monsters, pEntity, &tr);
+
+		// 000a2bd5: and ah,45 / cmp ah,1 / jnz  ==  flFraction < 1.0. An
+		// unobstructed aim (fraction 1.0) is the failure case here: 000a2f6a
+		// just sets the flag that lands on the same message below.
+		if(tr.flFraction < 1.0)
+		{
+			// 000a2c75 -- from wherever the aim landed, straight up 8192, so
+			// pointing at the floor under a ceiling works as the docs say.
+			UTIL_TraceLine(tr.vecEndPos, tr.vecEndPos + Vector(0, 0, 8192),
+			               dont_ignore_monsters, pEntity, &tr2);
+
+			vecCeiling = tr2.vecEndPos + tr2.vecPlaneNormal * 24;	// 000a2c7a
+
+			// 000a2d10 -- the separation test. It is Length2D, not Length
+			// (000a2d54 sqrts dx*dx+dy*dy and drops the dz it just computed),
+			// and the walk runs to the end of the list rather than stopping
+			// at the first offender.
+			pCEnt = NULL;
+			while((pCEnt = UTIL_FindEntityByClassname(pCEnt,
+			                       "ntf_monster_barnacle")) != NULL)
+			{
+				if((pCEnt->pev->origin - tr2.vecEndPos).Length2D() < 36)
+					bTooClose = true;			// 000a2d72
+			}
+
+			// 000a2d97 -- the upward trace has to have hit worldspawn, and
+			// not the sky, and the barnacle's own box has to fit.
+			if(tr2.flFraction < 1.0
+			   && tr2.pHit
+			   && !strcmp(STRING(tr2.pHit->v.classname), "worldspawn")
+			   && UTIL_PointContents(tr2.vecEndPos) != CONTENTS_SKY
+			   && UTIL_CheckBox(vecCeiling, Vector(48, 48, 48)))	// 000a2e1f
+				bPlaceOK = !bTooClose;			// 000a2e45
+		}
+
+		if(!bPlaceOK)							// 000a2e54 / 000a2f71
+		{
+			NeoTFNoSpamTalkEntity(pEntity, "ERROR: Can't place Barnacle here.\n");
+			return true;
+		}
+
+		// 000a2e61 -- two units off the ceiling plane, random yaw.
+		vecOrigin = tr2.vecEndPos + tr2.vecPlaneNormal * 2;
+		vecAngles = Vector(0, (float)RANDOM_LONG(0, 360), 0);	// 000a2ee4
+
+		if(NTF_CreateBarnacle(pEntity, vecOrigin, vecAngles))
+			NeoTFLogCommand(pEntity, "ntf_spawned_barnacle");
+		else
+			NeoTFNoSpamTalkEntity(pEntity, "ERROR Spawning Barnacle.\n");
+		return true;
+	}
+
+	// ntf_tentacle <hitsound> <degrees> [faceme] [nodie]	@ 000a3038
+	if(ComW("ntf_tentacle") && (Features2 & FEAT2_TENTACLE)
+	   && Cmd_Argc() > 2 && Cmd_Argc() <= 5)
+	{
+		int		iTapSound;
+		float	flArc;
+		bool	bNoDie;
+
+		if(!NeoTFIsAuthorized(pEntity, AUTH_MAPENT))
+			return true;
+
+		if(UTIL_GetEntityCount("ntf_monster_tentacle") > 5)	// 000a309e
+		{
+			NeoTFNoSpamTalkEntity(pEntity, "ERROR: Max Tentacle limit reached.\n");
+			return true;
+		}
+
+		UTIL_MakeVectors(pEntity->v.v_angle);
+		vecSrc = pEntity->v.origin;
+		vecEnd = vecSrc + Vector(gpGlobals->v_forward.x * 128,
+		                         gpGlobals->v_forward.y * 128, 0);	// 000a30ed
+		UTIL_TraceLine(vecSrc, vecEnd, dont_ignore_monsters, pEntity, &tr);
+
+		vecSpot = tr.vecEndPos + Vector(0, 0, 400);			// 000a319e
+
+		// 000a321d is the vector-to-vector FVisible with bIgnoreWater true;
+		// 000a3239: and ah,44 / xor ah,40 / jnz  ==  flFraction != 1.0. The
+		// three tests are in this order in the binary and short-circuit.
+		if(!FVisible(vecEnd, vecSpot, true)
+		   || tr.flFraction != 1.0
+		   || !UTIL_CheckBox(vecSpot, Vector(32, 32, 400)))	// 000a326c
+		{
+			NeoTFNoSpamTalkEntity(pEntity, "> Not enough room to build here.\n");
+			return true;
+		}
+
+		vecOrigin = tr.vecEndPos;							// 000a32a2
+		vecAngles = Vector(0, pEntity->v.v_angle.y, 0);
+
+		iTapSound = (int)NTF_SetInputLimits(
+			(float)strtol(Cmd_Argv(1), NULL, 10), -1, 2);	// 000a33a9
+		// 000a340f is __strtod_internal, not strtol: the arc really is
+		// parsed as a float before the 30..360 clamp.
+		flArc     = NTF_SetInputLimits((float)atof(Cmd_Argv(2)), 30, 360);
+
+		// 000a3560 -- [faceme] turns it 180 to look at the admin, otherwise
+		// a full 360 that the wrap below folds straight back out.
+		vecAngles.y += (strtol(Cmd_Argv(3), NULL, 10) != 0) ? 180 : 360;
+		bNoDie = strtol(Cmd_Argv(4), NULL, 10) != 0;
+		// 000a3636: and ah,45 / dec ah / cmp ah,40 / jnb  ==  360 > yaw.
+		if(vecAngles.y >= 360)
+			vecAngles.y -= 360;
+
+		pEnt = NTF_CreateTentacle(pEntity, vecOrigin, vecAngles,
+		                          iTapSound, flArc, bNoDie);
+		if(pEnt)
+		{
+			DROP_TO_FLOOR(pEnt);							// 000a3684
+			NeoTFLogCommand(pEntity, "ntf_spawned_tentacle");
+		}
+		else
+		{
+			NeoTFNoSpamTalkEntity(pEntity, "ERROR Spawning Tentacle.\n");
+		}
+		return true;
+	}
+
+	// ntf_tentacle_maw <hitsound> [nodie]					@ 000a36cc
+	if(ComW("ntf_tentacle_maw") && (Features2 & FEAT2_TENTACLE)
+	   && Cmd_Argc() > 1 && Cmd_Argc() <= 3)
+	{
+		edict_t	*pHub;
+		edict_t	*pTent[3];
+		Vector	vecFwd;
+		int		iSound;
+		int		iCount;
+		bool	bNoDie;
+
+		if(!NeoTFIsAuthorized(pEntity, AUTH_MAPENT))
+			return true;
+
+		// 000a3732 -- three of the five tentacle slots must still be free.
+		if(UTIL_GetEntityCount("ntf_monster_tentacle") > 3)
+		{
+			NeoTFNoSpamTalkEntity(pEntity, "ERROR: Not enough Tentacles for Maw.\n");
+			return true;
+		}
+
+		UTIL_MakeVectors(pEntity->v.v_angle);
+		vecSrc = pEntity->v.origin;
+		vecEnd = vecSrc + Vector(gpGlobals->v_forward.x * 64,
+		                         gpGlobals->v_forward.y * 64, 0);	// 000a3784
+		UTIL_TraceLine(vecSrc, vecEnd, dont_ignore_monsters, pEntity, &tr);
+
+		vecSpot = tr.vecEndPos + Vector(0, 0, 400);			// 000a3835
+		if(!FVisible(vecEnd, vecSpot, true)
+		   || tr.flFraction != 1.0
+		   || !UTIL_CheckBox(vecSpot, Vector(32, 32, 400)))
+		{
+			NeoTFNoSpamTalkEntity(pEntity, "> Not enough room to build here.\n");
+			return true;
+		}
+
+		// 000a3939 -- an invisible tf_nailgun_nail is used purely as a
+		// rotating reference frame for the three tentacles; it is marked
+		// FL_KILLME again at 000a3e44 once they are placed.
+		pHub = CREATE_NAMED_ENTITY(MAKE_STRING("tf_nailgun_nail"));
+		m_DispatchSpawn(pHub);
+		pHub->v.movetype   = MOVETYPE_NONE;
+		pHub->v.origin     = tr.vecEndPos;
+		pHub->v.angles     = Vector(0, pEntity->v.v_angle.y, 0);
+		pHub->v.velocity   = g_vecZero;
+		pHub->v.avelocity  = g_vecZero;
+		pHub->v.owner      = pEntity;
+		pHub->v.solid      = SOLID_NOT;
+		pHub->v.effects   &= EF_NODRAW;		// 000a3a2d -- AND 0x80, not OR
+		pHub->v.renderamt  = 0;
+		pHub->v.rendermode = kRenderTransColor;
+		pHub->v.renderfx   = kRenderFxNone;
+		NEOFLAG(pHub, 1);					// 000a3a58
+
+		iSound = (int)NTF_SetInputLimits(
+			(float)strtol(Cmd_Argv(1), NULL, 10), -1, 2);	// 000a3b62
+		// 000a3c50 -- > 0, not != 0, and only read when argc is exactly 3.
+		bNoDie = (Cmd_Argc() == 3 && strtol(Cmd_Argv(2), NULL, 10) > 0);
+
+		pTent[0] = NULL;
+		pTent[1] = NULL;
+		pTent[2] = NULL;
+		iCount   = 0;
+
+		for(i = 0; i <= 2; i++)				// 000a3ca0
+		{
+			if(i != 0)
+				pHub->v.angles.y += 120;	// 000a3caa
+
+			UTIL_MakeVectorsPrivate(pHub->v.angles, vecFwd, NULL, NULL);
+			vecOrigin = tr.vecEndPos + vecFwd * 64;			// 000a3ccf
+			vecAngles = Vector(0, pHub->v.angles.y, 0);		// 000a3d70
+
+			// 000a3d84 -- the maw's arc is a fixed 135 degrees; only the
+			// hit sound and the nodie flag come from the command line.
+			pTent[i] = NTF_CreateTentacle(pEntity, vecOrigin, vecAngles,
+			                              iSound, 135, bNoDie);
+			if(pTent[i])
+			{
+				DROP_TO_FLOOR(pTent[i]);					// 000a3db5
+				pTent[i]->v.velocity = g_vecZero;
+				iCount++;
+			}
+		}
+
+		// 000a3deb -- all three or none.
+		if(iCount <= 2)
+		{
+			// 000a3df4 -- the survivors are killed by health, not FL_KILLME.
+			for(i = 0; i <= 2; i++)
+			{
+				if(pTent[i])
+					pTent[i]->v.health = -1;
+			}
+			NeoTFNoSpamTalkEntity(pEntity, "ERROR spawning Tentacle Maw.\n");
+		}
+		else
+		{
+			NeoTFLogCommand(pEntity, "ntf_spawned_tentacle_maw");
+		}
+
+		pHub->v.flags |= FL_KILLME;			// 000a3e44
+		return true;
+	}
+
+	// ntf_tanklaser [<team> [<takedmg>]]					@ 000a3f0e
+	if(ComW("ntf_tanklaser") && (Features2 & FEAT2_MAPWEAPON)
+	   && Cmd_Argc() > 0 && Cmd_Argc() <= 3)
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_MAPENT))
+			return true;
+		NTF_AdminSpawnTank(pEntity, true);
+		return true;
+	}
+
+	// ntf_tank [<team> [<takedmg>]]							@ 000a44d3
+	if(ComW("ntf_tank") && (Features2 & FEAT2_MAPWEAPON)
+	   && Cmd_Argc() > 0 && Cmd_Argc() <= 3)
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_MAPENT))
+			return true;
+		NTF_AdminSpawnTank(pEntity, false);
+		return true;
+	}
+
+	return false;
+}
+
+
+//=============================================================================
 //  neotf_cvar -- the NeoTF-only cvar query/set tool.
 //
 //  The binary dispatches this from NeoTFClientCommand @ 0009a5ec (not from
@@ -4968,6 +5509,111 @@ int NeoTF_AdminCommands(edict_t *pEntity)
 	// -------------------------------------------------------------------
 	// AUTH_LOWLEVEL (1)
 	// -------------------------------------------------------------------
+
+	// neotf_checkdev_steam "<STEAM ID>"					@ 0009dd3c
+	//
+	// The very first arm of the binary's chain, and the only reader of the
+	// dev-team table. It answers the "is this player really a NeoTF dev"
+	// question, and it tells the accused that somebody checked on them.
+	if(ComW("neotf_checkdev_steam") && Cmd_Argc() == 2)
+	{
+		char	tAuth[128];
+		bool	bFoundPlayer;
+		bool	bIsDev;
+		int		iDev;
+
+		if(!NeoTFIsAuthorized(pEntity, AUTH_LOWLEVEL))
+			return 0;
+
+		// 0009dd87 -- g_engfuncs+0x1CC, pfnIsDedicatedServer.
+		if(!IS_DEDICATED_SERVER())
+		{
+			NeoTFTalkEntity(pEntity, "ERROR: Can't authenticate on a LAN server,\n");
+			NeoTFTalkEntity(pEntity, "ERROR: You can only do this on a Dedicated server.\n");
+			return 0;
+		}
+
+		// 0009ddc0 -- the buffer is preloaded with the negative answer (an
+		// 11-dword rep movsd of the literal) and only overwritten on a match,
+		// so the "not a dev" reply is just this buffer printed unchanged.
+		strcpy(tString, "This player is not a NeoTF DEV Team member\n");
+		bFoundPlayer = false;
+		bIsDev       = false;
+		iDev         = -1;
+		pTarget      = NULL;
+
+		strncpy(tAuth, Cmd_Argv(1), 127);		// 0009dde4 -- 0x7F, no NUL fix-up
+
+		for(i = 1; i <= gpGlobals->maxClients; i++)		// 0009de15
+		{
+			pPlayer = INDEXENT(i);
+			if(!pPlayer || !pPlayer->v.netname)			// 0009de62
+				continue;
+			if(strcmp(tAuth, (*g_engfuncs.pfnGetPlayerAuthId)(pPlayer)))
+				continue;								// 0009de85
+
+			bFoundPlayer = true;						// 0009de95
+
+			for(index = 0; index <= 3; index++)			// 0009dea6
+			{
+				// 0009deb4 -- the table walked here is szSteamDev_Team, the
+				// four STEAM ids, at stride 3 pointers.
+				if(!strcmp(tAuth, szNTFDevTeamID[index]))
+				{
+					iDev       = index;
+					tString[0] = 0;
+					strncpy(tString, szNTFDevTeamName[index], 511);	// 0x1FF
+					strcat(tString, "\n");
+					pTarget    = pPlayer;
+					bIsDev     = true;
+				}
+				if(bIsDev)								// 0009df06
+					break;
+			}
+			break;										// 0009df18
+		}
+
+		if(!bFoundPlayer)								// 0009df3e
+		{
+			NeoTFTalkEntity(pEntity, "ERROR: No Player matching Your Input, was found in server,\n");
+			NeoTFTalkEntity(pEntity, "ERROR: please check the WONID/AUTH ID input and try again.\n");
+			return 0;
+		}
+		if(!bIsDev)										// 0009df4b
+		{
+			NeoTFTalkEntity(pEntity, tString);
+			return 0;
+		}
+
+		if(iDev < 0)									// 0009df58
+		{
+			// Dead in 1.9.0: iDev is assigned in the same block that sets
+			// bIsDev, so it is never negative here. Kept because the binary
+			// keeps it, and it is the only reference to this banner.
+			NeoTFTalkEntity(pEntity, "CONFIRMED ID: This is NeoTF DEV team member:\n");
+			NeoTFTalkEntity(pEntity, tString);
+		}
+		else
+		{
+			NeoTFTalkEntity(pEntity, "[CONFIRMED ID] This is NeoTF DEV team member:\n");
+			NeoTFTalkEntity(pEntity, tString);
+			tString[0] = 0;								// 0009df86
+			NeoTFTalkEntity(pEntity, "[CONFIRMED ID] Current Position:\n");
+			strncpy(tString, szNTFDevTeamPos[iDev], 509);	// 0009dfa1 -- 0x1FD
+			strcat(tString, "\n");
+			NeoTFTalkEntity(pEntity, tString);
+		}
+
+		// 0009e004 -- and the dev gets told who ran the check on them.
+		if(pTarget)
+		{
+			tString[0] = 0;
+			sprintf(tString, "[DEV ID] check on you by %s.\n",
+			        STRING(pEntity->v.netname));
+			NeoTFTalkEntity(pTarget, tString);
+		}
+		return 0;
+	}
 
 	// neotf_mp3_all play|loop <track|random> | stop		@ 1246
 	if(ComW("neotf_mp3_all") && Cmd_Argc() > 1)
@@ -5155,6 +5801,40 @@ int NeoTF_AdminCommands(edict_t *pEntity)
 	// -------------------------------------------------------------------
 	// AUTH_ADD (16)
 	// -------------------------------------------------------------------
+
+	// addhealth												@ 0009eed4
+	//
+	// Sits inside the neotf_noclip block in the binary rather than after it:
+	// 0009eed4 falls out of the noclip arm straight into a strcmp of
+	// Cmd_Argv(0) against "addhealth" (0009eee4), so it is a command word in
+	// its own right. It takes no argument at all -- the amount is the
+	// hard-coded 2000000.0 at flt_13AA54 (0009ef4a).
+	if(ComW("addhealth") && IsAlive(pEntity))
+	{
+		if(!NeoTFIsAuthorized(pEntity, AUTH_ADD))
+			return 0;
+
+		// 0009ef27 -- the binary reaches health through
+		// CBaseEntity::Instance(pEntity)->pev, which is the same entvars.
+		// 0009ef5c: and ah,45 / dec ah / cmp ah,40 / jb  ==  health > 0.
+		pCEntity = CBaseEntity::Instance(pEntity);
+		if(pCEntity->pev->health > 0)
+			pCEntity->pev->health += 2000000.0;
+
+		// 0009ef76 -- and then a Damage message with a random screen-space
+		// direction, so the heal reads as a hit on the HUD.
+		MESSAGE_BEGIN(MSG_ONE, ntfMsgIdDamage, NULL, pEntity);
+			WRITE_BYTE(0);
+			WRITE_BYTE(30);
+			WRITE_LONG(1);
+			WRITE_COORD(RANDOM_LONG(0, 256) + pEntity->v.origin.x);
+			WRITE_COORD(RANDOM_LONG(0, 256) + pEntity->v.origin.y);
+			WRITE_COORD(RANDOM_LONG(0, 256) + pEntity->v.origin.z);
+		MESSAGE_END();
+
+		NeoTFLogCommand(pEntity, "addhealth");			// 0009f067
+		return 0;
+	}
 
 	// addarmor [amount]										@ 1550
 	if(ComW("addarmor") && IsAlive(pEntity))
@@ -6125,6 +6805,12 @@ int NeoTF_AdminCommands(edict_t *pEntity)
 	}
 
 	// -------------------------------------------------------------------
+	// Monster / vehicle spawn family, 000a206f..000a4a9e
+	// -------------------------------------------------------------------
+	if(NTF_AdminMonsterCommands(pEntity))
+		return 0;
+
+	// -------------------------------------------------------------------
 	// Map-entity spawn family (ntf_item_* / ntf_speedball), 000a4a9e..000a85a0
 	// -------------------------------------------------------------------
 	if(NTF_AdminMapEntCommands(pEntity))
@@ -6180,8 +6866,19 @@ int NeoTF_AdminCommands(edict_t *pEntity)
 		}
 		else
 		{
-			NeoTFTalkEntity(pEntity, "Command Format: neotf_supertrail <radius> <glow> <white> <follow>\n");
-			NeoTFTalkEntity(pEntity, " <glow> and <white> and <follow> are either 1 or 0\n");
+			// 000aa9f3 .. 000aaa39 -- three usage lines are formatted into
+			// the same buffer but only two are ever sent. DELIBERATE 1.9
+			// BUG, reproduced: the "Where <radius>..." line is written at
+			// 000aaa1e and then overwritten at 000aaa29 by the third line
+			// without an intervening NeoTFTalkEntity, so the player never
+			// sees it. (The "interger" spelling is the binary's too.)
+			sprintf(tString, "Command Format: neotf_supertrail <radius> <glow> <white> <follow>\n");
+			NeoTFTalkEntity(pEntity, tString);
+			tString[0] = 0;
+			sprintf(tString, "Where <radius> is an interger for length and\n");
+			tString[0] = 0;
+			sprintf(tString, " <glow> and <white> and <follow> are either 1 or 0\n");
+			NeoTFTalkEntity(pEntity, tString);
 		}
 		return 0;
 	}

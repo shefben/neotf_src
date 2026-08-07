@@ -59,7 +59,7 @@ extern bool  NeoTFIsAlly(int iTeamA, int iTeamB);                    // 00112738
 // three-argument one.  The five-argument form is
 // NTF_DmgTFCBuilding__FP7edict_sfbT0PCc @000c5f3c and is already defined in
 // neotf.cpp with `int bGibs`, so the parameter type here matches that.
-extern void  NTF_DmgTFCBuilding(edict_t *pEntity, float flDamage, int bGibs,
+extern float  NTF_DmgTFCBuilding(edict_t *pEntity, float flDamage, int bGibs,
                                 edict_t *pAttacker, const char *pszWeapon);  // 000c5f3c
 
 // ---------------------------------------------------------------------------

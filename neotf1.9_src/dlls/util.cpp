@@ -731,11 +731,18 @@ static short FixedSigned16( float value, float scale )
 // UNDONE: Allow caller to shake clients not ONGROUND?
 // UNDONE: Fix falloff model (disabled)?
 // UNDONE: Affect user controls?
+//  UTIL_ScreenShake @ 0012bbbc  (UTIL_ScreenShake__FRC6Vectorffff)
 void UTIL_ScreenShake( const Vector &center, float amplitude, float frequency, float duration, float radius )
 {
 	int			i;
 	float		localAmplitude;
 	ScreenShake	shake;
+
+	// 0012bbc8: NeoTF registers the message lazily here rather than in
+	// ServerActivate -- gmsgShake is tested against 0 on every call and
+	// REG_USER_MSG("ScreenShake", 6) fills it on the first one.
+	if ( !gmsgShake )
+		gmsgShake = REG_USER_MSG( "ScreenShake", 6 );
 
 	shake.duration = FixedUnsigned16( duration, 1<<12 );		// 4.12 fixed
 	shake.frequency = FixedUnsigned16( frequency, 1<<8 );	// 8.8 fixed

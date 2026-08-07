@@ -1108,87 +1108,283 @@ void NTF_SVConCreate(void)
 	}
 
 	// -------------------------------------------------------------------
-	// The five NTF_ItemCreate pickups. All identical bar the netname used
-	// for the population count, the NTF_ITEM selector, and the two clamps
-	// on <duration> and <respawn>.
+	// The five NTF_ItemCreate pickups, in the order the binary tests them.
+	// Each is a full copy of the same arm in the .so -- same population
+	// count, same origin handling, same placement test, same two console
+	// lines -- differing only in the netname, the NTF_ITEM selector, and
+	// the two clamps on <duration> and <respawn>:
 	//
 	//   ntf_item_quad     <x y z> <team> <5..30>  <30..300> <onfloor>  @ 0007f210
-	//   ntf_item_invul    ...                                          @ 0007fb40
-	//   ntf_item_invis    ...                                          @ 00080470
-	//   ntf_item_airtank  ...                                          @ 00080da0
-	//   ntf_item_antidote <x y z> <team> <0..100> <5..300>  <onfloor>  @ 000816d0
+	//   ntf_item_invul    <x y z> <team> <5..30>  <30..300> <onfloor>  @ 0007fb40
+	//   ntf_item_invis    <x y z> <team> <5..30>  <30..300> <onfloor>  @ 00080470
+	//   ntf_item_airtank  <x y z> <team> <5..30>  <30..300> <onfloor>  @ 00080da0
+	//   ntf_item_antidote <x y z> <health 0..100> <5..300>  <onfloor>  @ 000816d0
+	//
+	// Every one of the five branches to the SAME limit-exceeded tail at
+	// 00081752 (`jg loc_81752` at 0007F290 / 0007FBC0 / 000804F0 /
+	// 00080E20 / 00081750), so the "Max Map Powerup limit reached" pair is
+	// shared -- it is written out per arm here only because the binary's
+	// SERVER_PRINT/UTIL_LogPrintf pair at 00081755/00081764 is reached
+	// identically from all five.
+	//
+	// The population loops all `break` on a dead private-data pointer
+	// rather than skipping it (0008172E `jnz loc_8174D`, i.e. bail out of
+	// the count entirely), so a removed entity earlier in the chain makes
+	// the count come out short and the limit effectively unenforceable.
+	// That is the binary's behaviour and is reproduced deliberately.
 	// -------------------------------------------------------------------
+
+	// ntf_item_quad											@ 0007f210
+	if(FStrEq(Cmd_Argv(1), "ntf_item_quad") && (Features2 & FEAT2_MAPPOWERUP)
+		&& Cmd_Argc() == 9)
 	{
-		static const struct
+		CBaseEntity	*pCEnt = NULL;
+		float		flDuration;
+
+		iCount = 0;
+		while((pCEnt = UTIL_FindEntityByString(pCEnt, "netname", "ntf_item_quad")) != NULL)
 		{
-			char		*pszWord;
-			NTF_ITEM	 eItem;
-			float		 flMinDur;
-			float		 flMaxDur;
-			float		 flMinResp;
-		} s_Items[] =
+			if(FNullEnt(pCEnt->pev))
+				break;					// 0008172E-style bail-out, not a skip
+			iCount++;
+		}
+		if(iCount > 31)					// 0007F28D `cmp edi, 1Fh`
 		{
-			{ "ntf_item_quad",     NTF_ITEM_QUAD,     5,   30, 30 },
-			{ "ntf_item_invul",    NTF_ITEM_INVUL,    5,   30, 30 },
-			{ "ntf_item_invis",    NTF_ITEM_INVIS,    5,   30, 30 },
-			{ "ntf_item_airtank",  NTF_ITEM_AIRTANK,  5,   30, 30 },
-			{ "ntf_item_antidote", NTF_ITEM_ANTIDOTE, 0,  100,  5 },
-			{ NULL, NTF_ITEM_QUAD, 0, 0, 0 }
-		};
-
-		for(i = 0; s_Items[i].pszWord; i++)
-		{
-			CBaseEntity	*pCEnt;
-			float		flDuration;
-
-			if(!FStrEq(Cmd_Argv(1), s_Items[i].pszWord))
-				continue;
-			if(!(Features2 & FEAT2_MAPPOWERUP) || Cmd_Argc() != 9)
-				return;
-
-			iCount = 0;
-			pCEnt = NULL;
-			while((pCEnt = UTIL_FindEntityByString(pCEnt, "netname", s_Items[i].pszWord)) != NULL)
-			{
-				if(FNullEnt(pCEnt->pev))
-					break;
-				iCount++;
-			}
-			if(iCount > 31)
-			{
-				NTF_SVCreateFail("[NEOTF] ERROR in ntfsv_create(): Max Map Powerup limit reached.\n");
-				return;
-			}
-			if(!NTF_SVCreateOrigin(vecOrigin))
-				return;
-
-			bOnFloor = strtol(Cmd_Argv(8), NULL, 10) != 0;
-			vecAngles = Vector(0, (float)RANDOM_LONG(0, 359), 0);
-			vecSurface = vecOrigin;
-
-			if(!NTF_SVCreateItemSpot(vecSurface, bOnFloor, 20, 32, Vector(32, 32, 64)))
-			{
-				sprintf(tString, "[NEOTF] Spawn Co-ord Error: Can't place \"%s\" from Origin (%d %d %d).\n",
-					s_Items[i].pszWord, (int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
-				NTF_SVCreateFail(tString);
-				return;
-			}
-
-			iTeam = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(5), NULL, 10), 0, 4);
-			flDuration = (float)(int)NTF_SetInputLimits((float)strtol(Cmd_Argv(6), NULL, 10),
-				s_Items[i].flMinDur, s_Items[i].flMaxDur);
-			flRespawn = (float)(int)NTF_SetInputLimits((float)atof(Cmd_Argv(7)),
-				s_Items[i].flMinResp, 300);
-
-			if(!NTF_ItemCreate(NULL, s_Items[i].eItem, vecSurface, vecAngles, iTeam,
-				flDuration, flRespawn, bOnFloor))
-				return;
-
-			sprintf(tString, "[NEOTF] ntfsv_create <%s> Origin (%d %d %d).",
-				s_Items[i].pszWord, (int)vecSurface.x, (int)vecSurface.y, (int)vecSurface.z);
-			NTF_ServerLogCommand(NULL, tString);
+			NTF_SVCreateFail("[NEOTF] ERROR in ntfsv_create(): Max Map Powerup limit reached.\n");
 			return;
 		}
+		if(!NTF_SVCreateOrigin(vecOrigin))
+			return;
+
+		bOnFloor = strtol(Cmd_Argv(8), NULL, 10) != 0;
+		vecAngles = Vector(0, (float)RANDOM_LONG(0, 359), 0);
+		vecSurface = vecOrigin;
+
+		// 0007F5DF UTIL_FloorZ, 0007F5E4 `fadd flt_13434C` (20.0); box is
+		// checked 32 above the spot, 32x32x64.
+		if(!NTF_SVCreateItemSpot(vecSurface, bOnFloor, 20, 32, Vector(32, 32, 64)))
+		{
+			sprintf(tString, "[NEOTF] Spawn Co-ord Error: Can't place \"ntf_item_quad\" from Origin (%d %d %d).\n",
+				(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+			NTF_SVCreateFail(tString);
+			return;
+		}
+
+		iTeam = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(5), NULL, 10), 0, 4);
+		flDuration = (float)(int)NTF_SetInputLimits((float)strtol(Cmd_Argv(6), NULL, 10), 5, 30);
+		flRespawn  = (float)(int)NTF_SetInputLimits((float)atof(Cmd_Argv(7)), 30, 300);
+
+		if(!NTF_ItemCreate(NULL, NTF_ITEM_QUAD, vecSurface, vecAngles, iTeam,
+			flDuration, flRespawn, bOnFloor))				// 0007F9E2, selector 0
+			return;
+
+		sprintf(tString, "[NEOTF] ntfsv_create <ntf_item_quad> Origin (%d %d %d).",
+			(int)vecSurface.x, (int)vecSurface.y, (int)vecSurface.z);
+		NTF_ServerLogCommand(NULL, tString);
+		return;
+	}
+
+	// ntf_item_invul											@ 0007fb40
+	if(FStrEq(Cmd_Argv(1), "ntf_item_invul") && (Features2 & FEAT2_MAPPOWERUP)
+		&& Cmd_Argc() == 9)
+	{
+		CBaseEntity	*pCEnt = NULL;
+		float		flDuration;
+
+		iCount = 0;
+		while((pCEnt = UTIL_FindEntityByString(pCEnt, "netname", "ntf_item_invul")) != NULL)
+		{
+			if(FNullEnt(pCEnt->pev))
+				break;
+			iCount++;
+		}
+		if(iCount > 31)
+		{
+			NTF_SVCreateFail("[NEOTF] ERROR in ntfsv_create(): Max Map Powerup limit reached.\n");
+			return;
+		}
+		if(!NTF_SVCreateOrigin(vecOrigin))
+			return;
+
+		bOnFloor = strtol(Cmd_Argv(8), NULL, 10) != 0;
+		vecAngles = Vector(0, (float)RANDOM_LONG(0, 359), 0);
+		vecSurface = vecOrigin;
+
+		if(!NTF_SVCreateItemSpot(vecSurface, bOnFloor, 20, 32, Vector(32, 32, 64)))
+		{
+			sprintf(tString, "[NEOTF] Spawn Co-ord Error: Can't place \"ntf_item_invul\" from Origin (%d %d %d).\n",
+				(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+			NTF_SVCreateFail(tString);
+			return;
+		}
+
+		iTeam = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(5), NULL, 10), 0, 4);
+		flDuration = (float)(int)NTF_SetInputLimits((float)strtol(Cmd_Argv(6), NULL, 10), 5, 30);
+		flRespawn  = (float)(int)NTF_SetInputLimits((float)atof(Cmd_Argv(7)), 30, 300);
+
+		if(!NTF_ItemCreate(NULL, NTF_ITEM_INVUL, vecSurface, vecAngles, iTeam,
+			flDuration, flRespawn, bOnFloor))				// 00080312, selector 1
+			return;
+
+		sprintf(tString, "[NEOTF] ntfsv_create <ntf_item_invul> Origin (%d %d %d).",
+			(int)vecSurface.x, (int)vecSurface.y, (int)vecSurface.z);
+		NTF_ServerLogCommand(NULL, tString);
+		return;
+	}
+
+	// ntf_item_invis											@ 00080470
+	if(FStrEq(Cmd_Argv(1), "ntf_item_invis") && (Features2 & FEAT2_MAPPOWERUP)
+		&& Cmd_Argc() == 9)
+	{
+		CBaseEntity	*pCEnt = NULL;
+		float		flDuration;
+
+		iCount = 0;
+		while((pCEnt = UTIL_FindEntityByString(pCEnt, "netname", "ntf_item_invis")) != NULL)
+		{
+			if(FNullEnt(pCEnt->pev))
+				break;
+			iCount++;
+		}
+		if(iCount > 31)
+		{
+			NTF_SVCreateFail("[NEOTF] ERROR in ntfsv_create(): Max Map Powerup limit reached.\n");
+			return;
+		}
+		if(!NTF_SVCreateOrigin(vecOrigin))
+			return;
+
+		bOnFloor = strtol(Cmd_Argv(8), NULL, 10) != 0;
+		vecAngles = Vector(0, (float)RANDOM_LONG(0, 359), 0);
+		vecSurface = vecOrigin;
+
+		if(!NTF_SVCreateItemSpot(vecSurface, bOnFloor, 20, 32, Vector(32, 32, 64)))
+		{
+			sprintf(tString, "[NEOTF] Spawn Co-ord Error: Can't place \"ntf_item_invis\" from Origin (%d %d %d).\n",
+				(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+			NTF_SVCreateFail(tString);
+			return;
+		}
+
+		iTeam = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(5), NULL, 10), 0, 4);
+		flDuration = (float)(int)NTF_SetInputLimits((float)strtol(Cmd_Argv(6), NULL, 10), 5, 30);
+		flRespawn  = (float)(int)NTF_SetInputLimits((float)atof(Cmd_Argv(7)), 30, 300);
+
+		if(!NTF_ItemCreate(NULL, NTF_ITEM_INVIS, vecSurface, vecAngles, iTeam,
+			flDuration, flRespawn, bOnFloor))				// 00080C42, selector 2
+			return;
+
+		sprintf(tString, "[NEOTF] ntfsv_create <ntf_item_invis> Origin (%d %d %d).",
+			(int)vecSurface.x, (int)vecSurface.y, (int)vecSurface.z);
+		NTF_ServerLogCommand(NULL, tString);
+		return;
+	}
+
+	// ntf_item_airtank											@ 00080da0
+	//
+	// NOTE: the CONSOLE side clamps the airtank duration to 5..30
+	// (00081351 `fld flt_134320` = 30.0, 0008135A `fld flt_134354` = 5.0,
+	// call at 00081413). The admin-command side clamps the same argument to
+	// 60; the two paths genuinely disagree and this is the console number.
+	if(FStrEq(Cmd_Argv(1), "ntf_item_airtank") && (Features2 & FEAT2_MAPPOWERUP)
+		&& Cmd_Argc() == 9)
+	{
+		CBaseEntity	*pCEnt = NULL;
+		float		flDuration;
+
+		iCount = 0;
+		while((pCEnt = UTIL_FindEntityByString(pCEnt, "netname", "ntf_item_airtank")) != NULL)
+		{
+			if(FNullEnt(pCEnt->pev))
+				break;
+			iCount++;
+		}
+		if(iCount > 31)					// 00080E1D `cmp edi, 1Fh`
+		{
+			NTF_SVCreateFail("[NEOTF] ERROR in ntfsv_create(): Max Map Powerup limit reached.\n");
+			return;
+		}
+		if(!NTF_SVCreateOrigin(vecOrigin))
+			return;
+
+		bOnFloor = strtol(Cmd_Argv(8), NULL, 10) != 0;
+		vecAngles = Vector(0, (float)RANDOM_LONG(0, 359), 0);
+		vecSurface = vecOrigin;
+
+		if(!NTF_SVCreateItemSpot(vecSurface, bOnFloor, 20, 32, Vector(32, 32, 64)))
+		{
+			sprintf(tString, "[NEOTF] Spawn Co-ord Error: Can't place \"ntf_item_airtank\" from Origin (%d %d %d).\n",
+				(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+			NTF_SVCreateFail(tString);
+			return;
+		}
+
+		iTeam = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(5), NULL, 10), 0, 4);
+		flDuration = (float)(int)NTF_SetInputLimits((float)strtol(Cmd_Argv(6), NULL, 10), 5, 30);
+		flRespawn  = (float)(int)NTF_SetInputLimits((float)atof(Cmd_Argv(7)), 30, 300);
+
+		if(!NTF_ItemCreate(NULL, NTF_ITEM_AIRTANK, vecSurface, vecAngles, iTeam,
+			flDuration, flRespawn, bOnFloor))				// 00081572, selector 3
+			return;
+
+		sprintf(tString, "[NEOTF] ntfsv_create <ntf_item_airtank> Origin (%d %d %d).",
+			(int)vecSurface.x, (int)vecSurface.y, (int)vecSurface.z);
+		NTF_ServerLogCommand(NULL, tString);
+		return;
+	}
+
+	// ntf_item_antidote										@ 000816d0
+	//
+	// The only one of the five whose second argument is not a duration:
+	// it is the antidote's health, clamped 0..100 (00081CAA pushes the
+	// float 0 immediate, 00081CA1 `fld flt_134358` = 100.0, call at
+	// 00081D5C), and its respawn floor is 5 rather than 30 (00081D9E
+	// `fld flt_134354` = 5.0, call at 00081E62).
+	if(FStrEq(Cmd_Argv(1), "ntf_item_antidote") && (Features2 & FEAT2_MAPPOWERUP)
+		&& Cmd_Argc() == 9)
+	{
+		CBaseEntity	*pCEnt = NULL;
+		float		flHealth;
+
+		iCount = 0;
+		while((pCEnt = UTIL_FindEntityByString(pCEnt, "netname", "ntf_item_antidote")) != NULL)
+		{
+			if(FNullEnt(pCEnt->pev))
+				break;
+			iCount++;
+		}
+		if(iCount > 31)					// 0008174D `cmp edi, 1Fh`
+		{
+			NTF_SVCreateFail("[NEOTF] ERROR in ntfsv_create(): Max Map Powerup limit reached.\n");
+			return;
+		}
+		if(!NTF_SVCreateOrigin(vecOrigin))
+			return;
+
+		bOnFloor = strtol(Cmd_Argv(8), NULL, 10) != 0;
+		vecAngles = Vector(0, (float)RANDOM_LONG(0, 359), 0);
+		vecSurface = vecOrigin;
+
+		if(!NTF_SVCreateItemSpot(vecSurface, bOnFloor, 20, 32, Vector(32, 32, 64)))
+		{
+			sprintf(tString, "[NEOTF] Spawn Co-ord Error: Can't place \"ntf_item_antidote\" from Origin (%d %d %d).\n",
+				(int)vecOrigin.x, (int)vecOrigin.y, (int)vecOrigin.z);
+			NTF_SVCreateFail(tString);
+			return;
+		}
+
+		iTeam = (int)NTF_SetInputLimits((float)strtol(Cmd_Argv(5), NULL, 10), 0, 4);
+		flHealth  = (float)(int)NTF_SetInputLimits((float)strtol(Cmd_Argv(6), NULL, 10), 0, 100);
+		flRespawn = (float)(int)NTF_SetInputLimits((float)atof(Cmd_Argv(7)), 5, 300);
+
+		if(!NTF_ItemCreate(NULL, NTF_ITEM_ANTIDOTE, vecSurface, vecAngles, iTeam,
+			flHealth, flRespawn, bOnFloor))					// 00081EC2, selector 4
+			return;
+
+		sprintf(tString, "[NEOTF] ntfsv_create <ntf_item_antidote> Origin (%d %d %d).",
+			(int)vecSurface.x, (int)vecSurface.y, (int)vecSurface.z);
+		NTF_ServerLogCommand(NULL, tString);
+		return;
 	}
 
 	// -------------------------------------------------------------------
@@ -1363,7 +1559,11 @@ void NTF_SVConCreate(void)
 			return;
 		}
 
-		sprintf(tString, "[NEOTF] ntfsv_create <ntf_tank> Origin (%d %d %d).",
+		// Unlike the tanklaser arm just above (000841B4, which does carry the
+		// prefix), the tank arm's log line has no "[NEOTF] " on it: the
+		// literal pushed at 00084974 is aNtfsvCreateNtf_1 @ 00133F40,
+		// "ntfsv_create <ntf_tank> Origin (%d %d %d)." exactly.
+		sprintf(tString, "ntfsv_create <ntf_tank> Origin (%d %d %d).",
 			(int)vecSurface.x, (int)vecSurface.y, (int)vecSurface.z);
 		NTF_ServerLogCommand(NULL, tString);
 		return;
