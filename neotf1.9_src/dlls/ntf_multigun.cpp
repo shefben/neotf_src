@@ -30,6 +30,14 @@
 #include "neotf.h"
 #include "ntf_multigun.h"
 
+// The Metamod dispatch wrappers. Every entity this file creates is spawned
+// through these, not the bare SDK DispatchSpawn/DispatchTouch -- the binary
+// calls m_DispatchSpawn__FP7edict_s / m_DispatchTouch__FP7edict_sT0. They are
+// declared in ntf_admin.h / ntf_monsters.h / ntf_specials.h, none of which this
+// TU can include (they collide), so redeclare them here as those headers do.
+extern void m_DispatchSpawn(edict_t *pEntity);
+extern void m_DispatchTouch(edict_t *pEntity, edict_t *pOther);
+
 // ---------------------------------------------------------------------------
 // File-scope state.
 //
@@ -782,7 +790,7 @@ void NeoTFMGModelAddon(edict_t *pMultigun, int iType)
 	float flZOfs = 36.0;
 
 	pAddon = CREATE_NAMED_ENTITY(MAKE_STRING("info_target"));
-	DispatchSpawn(pAddon);
+	m_DispatchSpawn(pAddon);
 
 	if(iType == MGTYPE_DISPLACER)
 	{
@@ -1266,7 +1274,7 @@ bool NeoTFTeslaCoilThink(edict_t *pEntity)
 			MESSAGE_END();
 
 			pStrike = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-			DispatchSpawn(pStrike);
+			m_DispatchSpawn(pStrike);
 			pStrike->v.origin = pCEnemy->pev->origin + Vector(0, 0, 32);
 			pStrike->v.dmg = 200;
 			pStrike->v.owner = pEntity->v.euser1;
@@ -1459,8 +1467,8 @@ void NeoTFCrowbarTouch(edict_t *pEntity, edict_t *pOther)
 	if(bExplode)
 	{
 		pBomb = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-		DispatchSpawn(pBomb);
-		if(pOther->v.takedamage != 0) DispatchTouch(pBomb, pOther);
+		m_DispatchSpawn(pBomb);
+		if(pOther->v.takedamage != 0) m_DispatchTouch(pBomb, pOther);
 		pBomb->v.dmg = 100;
 		pBomb->v.origin = pOther->v.origin;
 		pBomb->v.velocity = Vector(0, 0, 0);

@@ -3460,9 +3460,12 @@ void NeoTFReplyMsg(edict_t *pEntity)
 // NeoTFMsg @ 00089a5c
 //
 // "ntf_msg <id> <text>" -- leave a message for an offline (or online) player.
-// AUTH_SAY. Recovered from the call graph and the strings around 00089a5c;
-// the body itself was not read out of the disassembly, so the usage strings
-// below are INFERRED from the sibling ntf_deletemsg / ntf_replymsg handlers.
+// AUTH_SAY. Read out of the disassembly; the previous body was INFERRED from
+// the sibling ntf_deletemsg / ntf_replymsg handlers and was wrong three ways:
+// the usage string omitted "wonid|", and the trailing "Message stored."
+// output and NeoTFCheckForMsg call do not exist -- the function's whole call
+// set is Cmd_Argc, Cmd_Argv, NeoTFConsoleOutput, NeoTFIsAuthorized,
+// NeoTFLogTriggerCommand and NeoTFStoreMsg, and it is only 121 bytes.
 //-----------------------------------------------------------------------------
 void NeoTFMsg(edict_t *pEntity)
 {
@@ -3475,13 +3478,12 @@ void NeoTFMsg(edict_t *pEntity)
 
 	if(Cmd_Argc() != 3)
 	{
-		NeoTFConsoleOutput(pEntity, "Usage: ntf_msg <steamid|ip> \"<message>\"\n");
+		NeoTFConsoleOutput(pEntity,
+		                   "Usage: ntf_msg <wonid|steamid|ip> \"<message>\"\n");
 		return;
 	}
 
 	NeoTFStoreMsg(Cmd_Argv(1), Cmd_Argv(2), pEntity);
-	NeoTFConsoleOutput(pEntity, "Message stored.\n");
-	NeoTFCheckForMsg(NULL);
 }
 
 //-----------------------------------------------------------------------------

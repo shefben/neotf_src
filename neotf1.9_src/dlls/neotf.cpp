@@ -4218,9 +4218,15 @@ float NTF_DmgTFCBuilding(edict_t *pEntity, float flDamage, int bGibs)
 }
 
 // ComW @ 000b0eec -- command word equals argv(0). (Global; ntf_admin.cpp has its own static.)
+//
+// Cmd_Argv, not the SDK's CMD_ARGV macro. dll.cpp's Cmd_Argv is not a
+// passthrough: it returns ModCmd.Argv1/Argv2 while ModCmd.Modified is set,
+// which is how NeoTF rewrites a client command before its handlers run. Going
+// straight to g_engfuncs here would compare against the ORIGINAL command word,
+// so no handler would ever match a rewritten command.
 bool ComW(const char *s1)
 {
-	return strcmp(s1, CMD_ARGV(0)) == 0;
+	return strcmp(s1, Cmd_Argv(0)) == 0;
 }
 
 // NTF_GetPlayerAuthID / NTF_GetPlayerAuthId @ (helper) -- engine auth id string.
@@ -4281,8 +4287,8 @@ void NeoTFKillThisPlayer(edict_t *pEntity, int iType)
 	default:  strncpy(dest, "teledeath", 127); break;
 	}
 	NeoTFSetEntKeyValue(pHurt, "deathtype", dest);
-	DispatchSpawn(pHurt);
-	DispatchTouch(pHurt, pEntity);
+	m_DispatchSpawn(pHurt);
+	m_DispatchTouch(pHurt, pEntity);
 	pHurt->v.flags |= FL_KILLME;
 }
 
@@ -4447,7 +4453,7 @@ edict_t *NTF_DeployViewEnt(edict_t *pPlayer, edict_t *pTank, const Vector &vecOr
 	if(!FStrEq(STRING(pPlayer->v.classname), "player"))
 		return NULL;
 	edict_t *pView = CREATE_NAMED_ENTITY(MAKE_STRING("info_target"));
-	DispatchSpawn(pView);
+	m_DispatchSpawn(pView);
 	pView->v.view_ofs = vecView;
 	pView->v.angles = pPlayer->v.angles;
 	pView->v.angles.z = 0;
@@ -4793,7 +4799,7 @@ void NTF_SetPlayerVars(edict_t *pEntity)
 	char s[256];
 	s[0] = 0;
 
-	const char *arg1 = CMD_ARGV(1);
+	const char *arg1 = Cmd_Argv(1);
 	if(!strcmp(arg1, "help"))
 	{
 		sprintf(s, "Usage: ntf_impulse <cvar name> <setting>,\n Input \"help\" as <setting> to display cvar options.\n");
@@ -4818,14 +4824,14 @@ void NTF_SetPlayerVars(edict_t *pEntity)
 
 	if(!strcmp(arg1, "landminetype"))
 	{
-		if(CMD_ARGC() == 2)
+		if(Cmd_Argc() == 2)
 		{
 			sprintf(s, "\"landminetype\" = %d.\n", PlayerVar[v1].landminetype);
 			NeoTFNoSpamTalkEntity(pEntity, s);
 			return;
 		}
-		if(CMD_ARGC() != 3) return;
-		const char *arg2 = CMD_ARGV(2);
+		if(Cmd_Argc() != 3) return;
+		const char *arg2 = Cmd_Argv(2);
 		if(!strcmp(arg2, "help"))
 		{
 			sprintf(s, "Land Mine settings:  0=NORMAL, 1=STICKY+USE, 2=STICKY-ONLY .\n");
@@ -4845,14 +4851,14 @@ void NTF_SetPlayerVars(edict_t *pEntity)
 	}
 	else if(!strcmp(arg1, "medscanoff"))
 	{
-		if(CMD_ARGC() == 2)
+		if(Cmd_Argc() == 2)
 		{
 			sprintf(s, "\"medscanoff\" = %d.\n", PlayerVar[v1].medscanoff);
 			NeoTFNoSpamTalkEntity(pEntity, s);
 			return;
 		}
-		if(CMD_ARGC() != 3) return;
-		const char *arg2 = CMD_ARGV(2);
+		if(Cmd_Argc() != 3) return;
+		const char *arg2 = Cmd_Argv(2);
 		if(!strcmp(arg2, "help"))
 		{
 			sprintf(s, "Med Scanner settings:  0 = ENABLED, 1 = DISABLED.\n");
@@ -4872,14 +4878,14 @@ void NTF_SetPlayerVars(edict_t *pEntity)
 	}
 	else if(!strcmp(arg1, "medscandelay"))
 	{
-		if(CMD_ARGC() == 2)
+		if(Cmd_Argc() == 2)
 		{
 			sprintf(s, "\"medscandelay\" = %0.2f.\n", PlayerVar[v1].medscandelay);
 			NeoTFNoSpamTalkEntity(pEntity, s);
 			return;
 		}
-		if(CMD_ARGC() != 3) return;
-		const char *arg2 = CMD_ARGV(2);
+		if(Cmd_Argc() != 3) return;
+		const char *arg2 = Cmd_Argv(2);
 		if(!strcmp(arg2, "help"))
 		{
 			sprintf(s, "Settings: 1.0 to 10.0 second min/max scan delay.\n");
@@ -4899,14 +4905,14 @@ void NTF_SetPlayerVars(edict_t *pEntity)
 	}
 	else if(!strcmp(arg1, "radarmode"))
 	{
-		if(CMD_ARGC() == 2)
+		if(Cmd_Argc() == 2)
 		{
 			sprintf(s, "\"radarmode\" = %d.\n", PlayerVar[v1].radarmode);
 			NeoTFNoSpamTalkEntity(pEntity, s);
 			return;
 		}
-		if(CMD_ARGC() != 3) return;
-		const char *arg2 = CMD_ARGV(2);
+		if(Cmd_Argc() != 3) return;
+		const char *arg2 = Cmd_Argv(2);
 		if(!strcmp(arg2, "help"))
 		{
 			sprintf(s, "Radar Modes:  0 = SCAN ALL, 1 = SCAN PLAYER,\n 2 = SCAN TFCMECH, 4 = SCAN NEOTFMECH.\n");
@@ -4926,14 +4932,14 @@ void NTF_SetPlayerVars(edict_t *pEntity)
 	}
 	else if(!strcmp(arg1, "hudprintfix"))
 	{
-		if(CMD_ARGC() == 2)
+		if(Cmd_Argc() == 2)
 		{
 			sprintf(s, "\"hudprintfix\" = %d.\n", PlayerVar[v1].hudprintfix);
 			NeoTFNoSpamTalkEntity(pEntity, s);
 			return;
 		}
-		if(CMD_ARGC() != 3) return;
-		const char *arg2 = CMD_ARGV(2);
+		if(Cmd_Argc() != 3) return;
+		const char *arg2 = Cmd_Argv(2);
 		if(!strcmp(arg2, "help"))
 		{
 			sprintf(s, "Hud Print settings:  0 = OFF, 1 = PRINT TALK.\n");
@@ -4953,15 +4959,15 @@ void NTF_SetPlayerVars(edict_t *pEntity)
 	}
 	else if(!strcmp(arg1, "nohudhelp"))
 	{
-		if(CMD_ARGC() == 2)
+		if(Cmd_Argc() == 2)
 		{
 			sprintf(s, "\"nohudhelp\" = %d.\n", PlayerVar[v1].nohudhelp);
 			NeoTFNoSpamTalkEntity(pEntity, s);
 			return;
 		}
-		if(CMD_ARGC() == 3)
+		if(Cmd_Argc() == 3)
 		{
-			const char *arg2 = CMD_ARGV(2);
+			const char *arg2 = Cmd_Argv(2);
 			if(!strcmp(arg2, "help"))
 			{
 				sprintf(s, "Hud Help Msg settings:  0 = RECEIVE, 1 = IGNORE.\n");
@@ -6987,11 +6993,18 @@ void UTIL_HostSay(edict_t *pEntity, int iTeamOnly, char *pszMessage)
 	if(!gmsgSayText)
 		gmsgSayText = REG_USER_MSG("SayText", -1);
 
-	CBaseEntity *pCFind = NULL;
-	while((pCFind = UTIL_FindEntityByClassname(pCFind, "player")) != NULL)
+	// The binary walks players with the edict_t overload
+	// (UTIL_FindEntityByClassname2__FP7edict_sPCc), not the CBaseEntity one.
+	// That matters beyond fidelity: the CBaseEntity here belongs to TFC's game
+	// DLL, so reaching through pCFind->pev to recover the edict dereferences a
+	// foreign module's object on every iteration. The edict form needs no such
+	// deref.
+	extern edict_t *UTIL_FindEntityByClassname2(edict_t *pentStart,
+	                                            const char *szName);
+	edict_t *pFind = NULL;
+	while((pFind = UTIL_FindEntityByClassname2(pFind, "player")) != NULL)
 	{
-		edict_t *pFind = pCFind->pev->pContainingEntity;
-		if(!pFind || !OFFSET(pFind))
+		if(!OFFSET(pFind))
 			break;
 		if(pFind == pEntity)
 			continue;
