@@ -65,8 +65,19 @@ float NeoTFGetEntityHealthPercent(float flHealth, int iMax);
 void  NeoTFPrecacheModels(void);
 void  NeoTFPrecacheSounds(void);
 extern char g_szMapWad[1024];
-extern int  g_iAmmoMedikit, g_iAmmoDetpack, g_iMaxAmmoMedikit, g_iMaxAmmoDetpack;
-extern int  g_iMaxAmmoShells, g_iMaxAmmoNails, g_iMaxAmmoRockets, g_iMaxAmmoCells;
+// MapStart+4..+32 as one array -- see the definition for why these cannot be
+// eight separate objects. The old names are kept as element aliases so every
+// call site reads unchanged.
+extern int  g_MapAmmo[8];
+#define g_iAmmoMedikit     g_MapAmmo[0]   // MapStart+4
+#define g_iAmmoDetpack     g_MapAmmo[1]   // MapStart+8
+#define g_iMaxAmmoMedikit  g_MapAmmo[2]   // MapStart+12
+#define g_iMaxAmmoDetpack  g_MapAmmo[3]   // MapStart+16
+#define g_iMaxAmmoShells   g_MapAmmo[4]   // MapStart+20  == g_iTeamHunt[0]
+#define g_iMaxAmmoNails    g_MapAmmo[5]   // MapStart+24  == g_iTeamHunt[1]
+#define g_iMaxAmmoRockets  g_MapAmmo[6]   // MapStart+28  == g_iTeamHunt[2]
+#define g_iMaxAmmoCells    g_MapAmmo[7]   // MapStart+32  == g_iTeamHunt[3]
+#define g_iTeamHunt       (&g_MapAmmo[4]) // NeoTFIsHunted's array base
 extern bool g_bMapIsTFCWad;
 float NTF_SetCvarLimits(const char *pszCvar, float flMin, float flMax);
 void  NeoTFAddDHelixTrailToEntity(edict_t *pEntity, Vector vecA, Vector vecB,
@@ -4585,8 +4596,11 @@ int SENTENCEG_Lookup(const char *sample, char *sentencenum)
 	return -1;   // NeoTF ships no sentence table; callers treat -1 as "not found".
 }
 
-// dword_602474 @0x602474 -- per-team "hunt" flag array (set to -1 to hunt a team).
-int g_iTeamHunt[4];
+// 0x602474 is MapStart+20, which is g_MapAmmo[4] -- the SAME storage as
+// maxammo_shells..maxammo_cells, not a separate array. g_iTeamHunt is defined
+// near the top of this file as an alias onto it; declaring a distinct object
+// here would give NeoTFIsHunted its own always-zero copy and the map-driven
+// hunt would never trigger.
 
 // NeoTFIsHunted @ 00110984 -- a named player who is a llama (class 11, LlamaTime 0) or on a hunted team.
 bool NeoTFIsHunted(edict_t *pEntity)
@@ -5561,11 +5575,24 @@ void DecalGunshot(TraceResult *pTrace, int iBulletType)
 
 int   ntfDidRegister = 0;            // 1 once user messages are registered
 char  g_szMapWad[1024];              // worldspawn "wad" key (NeoTFDispatchKeyValue)
-// info_tfdetect per-map ammo caps (0x602464..0x602480 in the binary)
-int   g_iAmmoMedikit = 0,  g_iAmmoDetpack = 0;
-int   g_iMaxAmmoMedikit = 0, g_iMaxAmmoDetpack = 0;
-int   g_iMaxAmmoShells = 0, g_iMaxAmmoNails = 0;
-int   g_iMaxAmmoRockets = 0, g_iMaxAmmoCells = 0;
+// info_tfdetect per-map ammo caps, MapStart+4..+32 (0x602464..0x602480).
+//
+// These are ONE contiguous array in the binary, not eight independent ints,
+// and that matters: NeoTFIsHunted indexes it as an array from +20
+// (00110A37 `cmp ds:(MapStart+14h)[eax*4], -1` with eax = team - 1), so
+// team N's "hunted" flag IS the maxammo word at +20 + 4*(N-1):
+//
+//     team 1 -> +20 maxammo_shells    team 3 -> +28 maxammo_rockets
+//     team 2 -> +24 maxammo_nails     team 4 -> +32 maxammo_cells
+//
+// The key -> offset map is pinned by NeoTFDispatchKeyValue's own stores at
+// 000F0BD7, 000F0C87, 000F0D37, 000F0DE7, 000F0E97, 000F0F47, 000F0FF7 and
+// 000F10A7. Whether the overlap was intended or is a 1.9 bug, a map that sets
+// `maxammo_shells -1` marks team 1 hunted, so the storage has to be shared or
+// the behaviour is lost. Modelling these as eight separate objects with a
+// distinct g_iTeamHunt[4] alongside -- which this tree used to do -- silently
+// dropped that.
+int   g_MapAmmo[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
 bool  g_bMapIsTFCWad = false;        // wad list contains tfc.wad
 cvar_t *g_psv_gravity = NULL;        // CVAR_GET_POINTER("sv_gravity")
 float NextEntityCheck = 0;           // 0.1 s entity sweep gate
