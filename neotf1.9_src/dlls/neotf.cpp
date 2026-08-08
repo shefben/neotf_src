@@ -1096,68 +1096,227 @@ int NeoTFClientPutInServer(edict_t *pEntity)
 }
 
 
+// NeoTFDispatchSpawn @ 00100f50 (NeoTFDispatchSpawn__FP7edict_s, 0xF19 bytes)
+// -- the per-slot respawn reset, then the worldspawn-only map init.
+//
+// The binary makes exactly 96 stores before the classname test, in the order
+// below (EntTimes 37, EntInfo 21, EntInfo2 15, EntBool 15, EntChar 4, SpyInfo 2,
+// CurrAmmo 2). Like NeoTFClientPutInServer it re-calls pfnIndexOfEdict
+// (g_engfuncs+0x11C) before every single one; hoisting the index into idx here
+// is a pure refactor.
+//
+// Field set verified two independent ways: the ds:(Table+N)[idx] operands in the
+// listing, and the .rel.text relocation set for the function (EntTimes 37,
+// EntInfo 19, EntInfo2 15, EntBool 15, EntChar 4, SpyInfo 2, CurrAmmo 2). The
+// two agree except for EntInfo+8/+9, which are byte stores through the base
+// register loaded once at 001014C5 and so carry no relocation of their own.
 int NeoTFDispatchSpawn(edict_t *pEntity)
 {
-	CBaseEntity *pCEntity;
-	// Reset timers
-    EntTimes[ENTINDEX(pEntity)].LastGlyph = gpGlobals->time;
-    EntTimes[ENTINDEX(pEntity)].LastRadar = gpGlobals->time;
-    EntTimes[ENTINDEX(pEntity)].SpawnTime = gpGlobals->time;
-    EntTimes[ENTINDEX(pEntity)].LastSayEnemy = gpGlobals->time;
-    EntTimes[ENTINDEX(pEntity)].LastAquaJet = gpGlobals->time;
-    EntTimes[ENTINDEX(pEntity)].LastLaserRocket = 0;
-    EntTimes[ENTINDEX(pEntity)].DieTime = 0;
-    EntTimes[ENTINDEX(pEntity)].EventTime = 0;
+    int idx = ENTINDEX(pEntity);
 
-    EntInfo[ENTINDEX(pEntity)].UsedFlashGren = 0;
-    EntInfo[ENTINDEX(pEntity)].UsedLaserRocket = 0;
-    EntInfo[ENTINDEX(pEntity)].UsedAntiMissile = 0;
-    EntInfo[ENTINDEX(pEntity)].UsedMultigun = 0;
-    EntInfo[ENTINDEX(pEntity)].FlashGrenPrimed = 0;
-    EntBool[ENTINDEX(pEntity)].DoneRespawnReset = 0;
-    EntInfo[ENTINDEX(pEntity)].SelectedSG = NULL;
-    EntInfo[ENTINDEX(pEntity)].SGCamFlags = 0;
-    EntInfo[ENTINDEX(pEntity)].AquaJetOn = 0;
-    EntInfo[ENTINDEX(pEntity)].DoneRespawnReset = 0;
+    // ---- 00100F7B..001013EF -- EntTimes, 37 stores ------------------------
+    EntTimes[idx].LastGlyph         = gpGlobals->time;   // 00100F7B +4
+    EntTimes[idx].LastRadar         = gpGlobals->time;   // 00100F9D +0
+    EntTimes[idx].SpawnTime         = gpGlobals->time;   // 00100FBF +28
+    EntTimes[idx].LastSayEnemy      = gpGlobals->time;   // 00100FE1 +8
+    EntTimes[idx].LastAquaJet       = gpGlobals->time;   // 00101003 +12
+    EntTimes[idx].LastLaserRocket   = 0;                 // 00101017 +16
+    EntTimes[idx].LastMultigun      = 0;                 // 00101035 +20
+    EntTimes[idx].DieTime           = 0;                 // 00101053 +32
+    EntTimes[idx].FlashDetonateTime = 0;                 // 00101071 +36
+    EntTimes[idx].EventTime         = gpGlobals->time;   // 0010109D +44
+    EntTimes[idx].unk_48            = 0;                 // 001010B1 +48
+    EntTimes[idx].AntiGrenShield    = 0;                 // 001010CF +136
+    EntTimes[idx].NextLandMine      = 0;                 // 001010ED +140
+    EntTimes[idx].NextBuild         = 0;                 // 0010110B +148
+    EntTimes[idx].NextSensorMine    = 0;                 // 00101129 +144
+    EntTimes[idx].LlamaTime         = 0;                 // 00101147 +152
+    EntTimes[idx].NextFreeze        = 0;                 // 00101165 +156
+    EntTimes[idx].ShadowRingEnd     = 0;                 // 00101183 +160
+    EntTimes[idx].NextBouncePad     = 0;                 // 001011A1 +164
+    EntTimes[idx].InfectionEnd      = 0;                 // 001011BF +168
+    EntTimes[idx].FreezeA           = 0;                 // 001011DD +116
+    EntTimes[idx].FreezeB           = 0;                 // 001011FB +120
+    EntTimes[idx].unk_124           = 0;                 // 00101219 +124
+    EntTimes[idx].InfectImmune      = 0;                 // 00101237 +184
+    EntTimes[idx].LastMedDisp       = 0;                 // 00101255 +40
+    EntTimes[idx].LadderTouch1      = gpGlobals->time;   // 00101281 +64
+    EntTimes[idx].LadderTouch2      = gpGlobals->time;   // 001012A3 +68
+    EntTimes[idx].LadderTouch3      = gpGlobals->time;   // 001012C5 +72
+    EntTimes[idx].NextHudMessage    = gpGlobals->time;   // 001012E7 +76
+    EntTimes[idx].NextTalk          = gpGlobals->time;   // 00101309 +80
+    EntTimes[idx].NextMGBox         = gpGlobals->time;   // 0010132B +188
+    EntTimes[idx].LastPainSound     = gpGlobals->time;   // 0010134D +24
+    EntTimes[idx].unk_92            = gpGlobals->time;   // 0010136F +92
+    EntTimes[idx].unk_96            = gpGlobals->time;   // 00101391 +96
+    EntTimes[idx].unk_100           = 0;                 // 001013A5 +100
+    EntTimes[idx].NextHeal          = 0;                 // 001013C3 +132
+    EntTimes[idx].LastMP3           = gpGlobals->time;   // 001013EF +104
+    // Unlike NeoTFClientPutInServer, respawn does NOT touch EntTimes +52, +56,
+    // +84 (the RANDOM_LONG welcome stagger), +88, +108, +112 or +128.
+
+    // ---- 0010140A..001016B8 -- EntInfo, 21 stores -------------------------
+    // The binary works on the low bytes of SGCamFlags, not the whole int: byte
+    // stores at +8 and +9 through the base register set up at 001014C5.
+    unsigned char *pSGCam = (unsigned char *)&EntInfo[idx].SGCamFlags;
+
+    EntInfo[idx].UsedFlashGren     = 0;                  // 0010140A +20
+    EntInfo[idx].UsedLaserRocket   = 0;                  // 0010142D +24
+    EntInfo[idx].UsedAntiMissile   = 0;                  // 00101450 +28
+    EntInfo[idx].UsedMultigun      = 0;                  // 00101473 +32
+    EntInfo[idx].UsedRemotes       = 0;                  // 00101496 +36
+    EntInfo[idx].FlashGrenPrimed   = 0;                  // 001014B6 +88
+    ((unsigned char *)&EntInfo[idx].DoneRespawnReset)[0] = 0; // 001014E1 +0
+    EntInfo[idx].SelectedSG        = 0;                  // 001014FD +4
+    pSGCam[0]                      = 0;                  // 00101520 +8
+    pSGCam[1]                      = 0;                  // 0010153D +9
+    EntInfo[idx].UsedLandMines     = 0;                  // 0010155A +44
+    EntInfo[idx].UsedAntiGren      = 0;                  // 0010157D +52
+    EntInfo[idx].UsedSensorMines   = 0;                  // 001015A0 +56
+    EntInfo[idx].RemoteAmmo        = 0;                  // 001015C3 +40
+    EntInfo[idx].JetpackOn         = 0;                  // 001015E6 +60
+    EntInfo[idx].UsedTeleDisks     = 0;                  // 00101609 +64
+    EntInfo[idx].UsedTeleCharges   = 0;                  // 0010162C +68
+    EntInfo[idx].UsedFreezeThrower = 0;                  // 0010164F +72
+    EntInfo[idx].SavedMaxspeed     = 0;                  // 00101672 +76
+    EntInfo[idx].MortarMarker      = 0;                  // 00101695 +80
+    EntInfo[idx].UsedMortar        = 0;                  // 001016B8 +84
+    // Not reset here by 1.9: EntInfo+12 (AquaJetOn), +16/+17 (MGFlags) and +48
+    // (UsedCages). AquaJetOn is absent from both the listing and the relocation
+    // set while its 19 EntInfo siblings all relocate, so the absence is real.
+
+    // ---- 001016D9..001018A7 -- EntInfo2, 15 stores ------------------------
+    EntInfo2[idx].Gagged         = 0;                    // 001016D9 +0
+    EntInfo2[idx].Llama          = 0;                    // 001016FA +4
+    EntInfo2[idx].UsedShadowRing = 0;                    // 0010171B +24
+    EntInfo2[idx].UsedBouncePad  = 0;                    // 0010173C +28
+    EntInfo2[idx].UsedSAM        = 0;                    // 0010175D +36
+    EntInfo2[idx].SamLevel       = 0;                    // 0010177E +32
+    EntInfo2[idx].UsedSnarks     = 0;                    // 0010179F +40
+    EntInfo2[idx].UsedSaberDisc  = 0;                    // 001017C0 +44
+    EntInfo2[idx].unk_12         = 0;                    // 001017E1 +12
+    EntInfo2[idx].UsedLadder     = 0;                    // 00101802 +48
+    EntInfo2[idx].UsedTripmines  = 0;                    // 00101823 +56
+    EntInfo2[idx].UsedPowerUp    = 0;                    // 00101844 +64
+    EntInfo2[idx].ForceTouchMG   = 0;                    // 00101865 +72
+    EntInfo2[idx].UsedFlare      = 0;                    // 00101886 +76
+    EntInfo2[idx].ClassLock      = 0;                    // 001018A7 +80
+    // Not reset on respawn (they are in NeoTFClientPutInServer): EntInfo2+16
+    // (SnarkCount), +20 (HideWeapon), +52 (AnimTest), +60 (TransBeacon), +68.
+
+    // ---- 001018C5..00101A3F -- EntBool, 15 byte stores --------------------
+    // Index is `lea eax,[edx+edx*8]` / `[edx+eax*2]` == stride 19.
+    // +0, +2 (MsgReceived), +3 and +10 are NOT touched.
+    EntBool[idx].HoverBoardOn   = 0;                     // 001018C5 +1
+    EntBool[idx].MenuA          = 0;                     // 001018E0 +4
+    EntBool[idx].MenuB          = 0;                     // 001018FB +5
+    EntBool[idx].unk_6          = 0;                     // 00101916 +6
+    EntBool[idx].SaberDiscOut   = 0;                     // 00101931 +7
+    EntBool[idx].unk_8          = 0;                     // 0010194C +8
+    EntBool[idx].Frozen         = 0;                     // 00101967 +9
+    EntBool[idx].AirPodOut      = 0;                     // 00101982 +11
+    EntBool[idx].SnarkCamOn     = 0;                     // 0010199D +12
+    EntBool[idx].unk_13         = 0;                     // 001019B8 +13
+    EntBool[idx].unk_14         = 0;                     // 001019D3 +14
+    EntBool[idx].DrivingVehicle = 0;                     // 001019EE +15
+    EntBool[idx].AntiGrenHeal   = 0;                     // 00101A09 +16
+    EntBool[idx].unk_17         = 0;                     // 00101A24 +17
+    EntBool[idx].Barnacled      = 0;                     // 00101A3F +18
+
+    // ---- 00101A61..00101AC7 -- EntChar, 4 byte stores ---------------------
+    // 546-byte rows: [0] player IP (NeoTFClientConnect), [128] status-bar text,
+    // [416] the pending HudTextPro string. The listing renders the last two as
+    // s1[546*i+64] / s1[546*i+96] with s1 == EntChar+320 -- they are byte 384
+    // and byte 416 of the row, not 64 and 96.
+    if(idx >= 0 && idx < NTF_MAX_ENTS)
+    {
+        EntChar[idx][0]   = 0;                           // 00101A61 +0
+        EntChar[idx][128] = 0;                           // 00101A83 +128
+        EntChar[idx][384] = 0;                           // 00101AA5 +384
+        EntChar[idx][416] = 0;                           // 00101AC7 +416
+    }
+
+    // ---- 00101AE0..00101AFC -- SpyInfo ------------------------------------
+    SpyInfo[idx].DisguiseClass = CLASS_SPY;              // 00101AE0 +4 (imm 8)
+    SpyInfo[idx].DisguiseTeam  = 0;                      // 00101AFC +0
+
+    // 00101B0B -- unconditional, for every entity that spawns, not just
+    // players: the call sits between the SpyInfo and CurrAmmo stores.
+    NTF_InitAnimVars(pEntity);
+
+    // ---- 00101B27..00101B45 -- CurrAmmo -----------------------------------
+    // Only the two grenade backups; respawn leaves the live counts [32]/[33]
+    // alone (NeoTFClientPutInServer is the one that sets them to -1).
+    CurrAmmo[idx][36] = 0;                               // 00101B27 +144
+    CurrAmmo[idx][37] = 0;                               // 00101B45 +148
 
 	// Check for worldspawn and precache stuff
-	if (FStrEq(STRING(pEntity->v.classname), "worldspawn"))
+	if (FStrEq(STRING(pEntity->v.classname), "worldspawn"))   // 00101B72
     {
         // --- 1.9 worldspawn / map-init branch (00100f50) --------------------
         // Replaces the 1.1 body, which sampled Features inline and precached a
         // different (1.1-order) model/sound set. 1.9 delegates both to
         // NeoTFSetFeatures() and NeoTFPrecacheModels()/Sounds().
-        NeoTFSetTeamName(NULL, 0);
+        // These four live inside the 1116-byte .bss object the symbol table
+        // calls MapStart (0x00602460); they are written from other TUs and are
+        // declared here rather than in a shared header.
+        extern int   g_bTeamCountCaptured;   // 0x00602484 (engine.cpp, a byte in the binary)
+        extern int   g_iTeamCount;           // 0x00602488 (engine.cpp)
+        extern float NTF_JetpackNotBefore;   // 0x0060248C (ntf_cmds.cpp)
+        extern float NTF_RoundOverStamp;     // 0x00602490 (ntf_cmds.cpp)
+
+        NeoTFSetTeamName(NULL, 0);           // 00101B89
+
+        // 00101BB0..00101BD1 -- one 4-iteration loop that zeroes four parallel
+        // blocks: MapStart+4[i], MapStart+20[i], TeamAlly[i], and stamps
+        // AirStrike[i] with gpGlobals->time. MapStart+4..+32 is the
+        // info_tfdetect ammo-cap block, which the tree spells out as eight
+        // named ints instead of two arrays of four.
         for(int t = 0; t < 4; ++t)
         {
             TeamAlly[t] = 0;
             AirStrike[t].NextCallTime = gpGlobals->time;
         }
+        g_iAmmoMedikit   = g_iAmmoDetpack  = 0;
+        g_iMaxAmmoMedikit = g_iMaxAmmoDetpack = 0;
+        g_iMaxAmmoShells = g_iMaxAmmoNails = 0;
+        g_iMaxAmmoRockets = g_iMaxAmmoCells = 0;
 
         // The worldspawn "wad" key was captured by NeoTFDispatchKeyValue; a map
         // built on tfc.wad already ships the HL item sounds, so they are skipped.
-        g_bMapIsTFCWad = false;
-        if(g_szMapWad[0])
+        g_bMapIsTFCWad = false;                                  // 00101BD3
+        if(g_szMapWad[0])                                        // 00101BDA
             g_bMapIsTFCWad = UTIL_IsSubstring(g_szMapWad, "tfc.wad", 1) ? true : false;
 
-        NextCvarCheck   = gpGlobals->time;
-        NextEntityCheck = gpGlobals->time;
-        NextMsgCheck    = gpGlobals->time + 300.0;
-        MapStart        = (int)CVAR_GET_FLOAT("mp_teamplay");
+        NextCvarCheck   = gpGlobals->time;                       // 00101C10
+        NextEntityCheck = gpGlobals->time;                       // 00101C16
+        NextMsgCheck    = gpGlobals->time + 300.0;               // 00101C25
+        MapStart        = (int)CVAR_GET_FLOAT("mp_teamplay");    // 00101C53
 
-        g_flNextGravityCheck    = gpGlobals->time + 10.0;
-        g_flNextSpeedballCheck  = gpGlobals->time + 12.0;
-        g_flConfigReloadTime    = gpGlobals->time + 10.0;
-        g_iMaxMultiguns         = (int)CVAR_GET_FLOAT("ntf_max_multiguns");
-        g_iHudHelpIndex         = 0;
-        g_flNextHudHelp         = gpGlobals->time + 60.0;
-        g_flBodyQueueDetectTime = gpGlobals->time + 3.0;
-        g_pBodyQueueHead        = NULL;
-        g_flNextBodyQueueFix    = gpGlobals->time + 60.0;
+        g_iTeamCount            = 4;                             // 00101C5D +40
+        g_bTeamCountCaptured    = 0;                             // 00101C67 +36 (byte store)
+        // 00101C7E stores 0 to MapStart+52 (0x00602494) as well. Nothing in the
+        // binary ever reads that word, and the tree carries no object for it, so
+        // it is deliberately not reproduced rather than invented.
+        NTF_JetpackNotBefore    = gpGlobals->time + 30.0;        // 00101C88 +44
+        NTF_RoundOverStamp      = -1.0;                          // 00101C94 +48
 
-        NTF_InitPlayerWaypoints();
-        NTF_InitPlayerVars();
-        NTF_InitPlayerList();
+        g_flNextGravityCheck    = gpGlobals->time + 10.0;        // 00101C9E
+        g_flNextSpeedballCheck  = gpGlobals->time + 12.0;        // 00101CAC
+        g_flConfigReloadTime    = gpGlobals->time + 10.0;        // 00101CB7
+        g_iMaxMultiguns         = (int)CVAR_GET_FLOAT("ntf_max_multiguns"); // 00101CE5
+        g_iHudHelpIndex         = 0;                             // 00101CFA
+        g_flNextHudHelp         = gpGlobals->time + 60.0;        // 00101D04
+
+        NTF_InitPlayerWaypoints();                               // 00101D0A
+        NTF_InitPlayerVars();                                    // 00101D0F
+        NTF_InitPlayerList();                                    // 00101D14
+
+        // 00101D20 adds dbl_144110 -- GCC 2.95 kept this one constant as an
+        // 8-byte double while its neighbours are 4-byte floats.
+        g_flBodyQueueDetectTime = gpGlobals->time + 3.0;         // 00101D26
+        g_pBodyQueueHead        = NULL;                          // 00101D34
+        g_flNextBodyQueueFix    = gpGlobals->time + 60.0;        // 00101D3E
 
         NeoTFSetFeatures();
         NeoTFSetFeaturesAtMapChange(0, 0);
@@ -1199,15 +1358,11 @@ int NeoTFDispatchSpawn(edict_t *pEntity)
                 AreaDefInit();
                 AreaDefLoad(0);
             }
-            NeoTFReadAuthList();
-            NeoTFReadWelcomeMsg();
+            NeoTFReadAuthList();                                 // 00101E53
+            NeoTFReadWelcomeMsg();                               // 00101E58
         }
     }
-    else if(FStrEq(STRING(pEntity->v.classname), "player"))
-    {
-        // 1.9 initialises a spawning player's animation state here.
-        NTF_InitAnimVars(pEntity);
-    }
+    // 00101E60 -- xor eax,eax on both paths.
     return 0;
 }
 
@@ -2167,9 +2322,14 @@ bool NeoTFLocation(edict_t *pEntity)
 
 	if(bIdent)
 	{
-		// EntChar[idx][64] is the netname of the last player this one looked
+		// EntChar[idx][384] is the netname of the last player this one looked
 		// at -- NeoTFUpdateStatusBar keeps it current.
-		NTF_LocExpandToken("$i", &EntChar[ENTINDEX(pEntity)][64]);
+		//
+		// Row byte 384, not 64: Hex-Rays renders these accesses off a base it
+		// calls s1, and s1 is EntChar+320, so its s1[546*i+64] is row byte
+		// 320+64 = 384. NeoTFLocation's only EntChar relocation is +384, and
+		// row bytes 64 and 96 are never referenced anywhere in the binary.
+		NTF_LocExpandToken("$i", &EntChar[ENTINDEX(pEntity)][384]);
 		bDidAny = true;
 	}
 
@@ -6112,69 +6272,203 @@ void NTF_InitPlayerList(edict_t *pEntity)
 	pRec[36] = 0;
 }
 
-// NeoTFClientDisConnect @ 00101f14 -- mirror of ClientPutInServer: wipe the
-// whole per-slot state block as the client leaves, then clear the player's
+// NeoTFClientDisConnect @ 00101f14 -- mirror of NeoTFClientPutInServer: wipe
+// the whole per-slot state block as the client leaves, then clear the player's
 // waypoint / playervar / playerlist records.
+//
+// The binary makes exactly 111 stores here, in the same order and to the same
+// fields as NeoTFClientPutInServer (EntTimes 42, EntInfo 23, EntInfo2 20,
+// EntBool 16, EntChar 4, SpyInfo 2, CurrAmmo 4). ENTINDEX
+// (pfnIndexOfEdict, g_engfuncs+0x11C) is re-called before every one of them --
+// 113 calls in all; hoisting it into idx here is a pure refactor.
+//
+// The field set was settled two independent ways and the two agree: the
+// ds:(Table+N)[idx] operands in the listing, and the .rel.text R_386_32 addends
+// for this function (EntTimes 42, EntInfo 19, EntInfo2 20, EntBool 16,
+// EntChar 5, SpyInfo 2, CurrAmmo 4). EntInfo's relocation count is 19 rather
+// than 23 because +8/+9/+16/+17 are byte stores through the base register
+// loaded once at 00102597 (`mov ebx, offset EntInfo`) and carry no relocation
+// of their own; EntInfo+0 is likewise a store through ebx, and its relocation
+// comes from that same base load.
+//
+// EntChar's fifth relocation, +320, is a READ, not a store: 00101F5B does
+// `lea eax, (EntChar+140h)[eax*2]` to hand the row's +320 buffer to
+// UTIL_LogPrintf as the %s. (Hex-Rays names that address `s1`, which is why
+// its s1[546*i+64] / s1[546*i+96] are row bytes 384 and 416, not 64 and 96.)
+//
+// Only two things differ from NeoTFClientPutInServer's reset block:
+//   * the ENTINDEX(pEntity) <= 0 early-out at 00101F2F, which skips the whole
+//     body including the trailing "player" init;
+//   * EntTimes+84 (unk_84), which is the flat 1.0e9 at 00102376 here instead
+//     of RANDOM_LONG(15,30)+time -- this function calls no RNG at all.
 int NeoTFClientDisConnect(edict_t *pEntity)
 {
 	int idx = ENTINDEX(pEntity);
-	if(idx <= 0)
+	if(idx <= 0)                                             // 00101F2F
 		return 0;
 
-	if(Features & FEAT_DEVMODE)
+	if(Features & FEAT_DEVMODE)                              // 00101F35
 		UTIL_LogPrintf("[NEOTF] NeoTFClientDisConnect: 0x%x (%s) .\n", pEntity,
-		               (idx < NTF_MAX_ENTS) ? EntChar[idx] : "");
+		               (idx < NTF_MAX_ENTS) ? &EntChar[idx][320] : "");
 
-	EntTimes[idx].LastGlyph       = gpGlobals->time;
-	EntTimes[idx].LastRadar       = gpGlobals->time;
-	EntTimes[idx].SpawnTime       = gpGlobals->time;
-	EntTimes[idx].LastSayEnemy    = gpGlobals->time;
-	EntTimes[idx].LastAquaJet     = gpGlobals->time;
-	EntTimes[idx].LastLaserRocket = 0;
-	EntTimes[idx].DieTime         = 0;
-	EntTimes[idx].EventTime       = 0;
+	// ---- 00101F90..001024AA -- EntTimes, 42 stores ------------------------
+	EntTimes[idx].LastGlyph         = gpGlobals->time;   // 00101F90 +4
+	EntTimes[idx].LastRadar         = gpGlobals->time;   // 00101FB2 +0
+	EntTimes[idx].SpawnTime         = gpGlobals->time;   // 00101FD4 +28
+	EntTimes[idx].LastSayEnemy      = gpGlobals->time;   // 00101FF6 +8
+	EntTimes[idx].LastAquaJet       = gpGlobals->time;   // 00102018 +12
+	EntTimes[idx].LastLaserRocket   = 0;                 // 0010202C +16
+	EntTimes[idx].LastMultigun      = 0;                 // 0010204A +20
+	EntTimes[idx].DieTime           = 0;                 // 00102068 +32
+	EntTimes[idx].FlashDetonateTime = 0;                 // 00102086 +36
+	// 001020B0: fld dword ptr [edx] with edx == gpGlobals -- the timestamp,
+	// not zero. (This slot was 0 in the port; it is gpGlobals->time in both
+	// this function and NeoTFClientPutInServer.)
+	EntTimes[idx].EventTime         = gpGlobals->time;   // 001020B2 +44
+	EntTimes[idx].unk_48            = 0;                 // 001020C6 +48
+	EntTimes[idx].unk_52            = gpGlobals->time;   // 001020F2 +52
+	EntTimes[idx].LastStatusBar     = gpGlobals->time;   // 00102114 +56
+	EntTimes[idx].AntiGrenShield    = 0;                 // 00102128 +136
+	EntTimes[idx].NextLandMine      = 0;                 // 00102146 +140
+	EntTimes[idx].NextBuild         = 0;                 // 00102164 +148
+	EntTimes[idx].NextSensorMine    = 0;                 // 00102182 +144
+	EntTimes[idx].LlamaTime         = 0;                 // 001021A0 +152
+	EntTimes[idx].NextFreeze        = 0;                 // 001021BE +156
+	EntTimes[idx].ShadowRingEnd     = 0;                 // 001021DC +160
+	EntTimes[idx].StatusBarA        = gpGlobals->time;   // 00102208 +108
+	// 00102216: fld ds:flt_14418C -- the f32 1.0e9 at 0x14418C. A naive
+	// .rodata string decode reads that slot as text; it is a float.
+	EntTimes[idx].StatusBarB        = 1000000000.0;      // 00102222 +112
+	EntTimes[idx].NextBouncePad     = 0;                 // 0010223C +164
+	EntTimes[idx].InfectionEnd      = 0;                 // 0010225A +168
+	EntTimes[idx].unk_124           = 0;                 // 00102278 +124
+	EntTimes[idx].InfectImmune      = 0;                 // 00102296 +184
+	EntTimes[idx].LastMedDisp       = 0;                 // 001022B4 +40
+	EntTimes[idx].LadderTouch1      = gpGlobals->time;   // 001022E0 +64
+	EntTimes[idx].LadderTouch2      = gpGlobals->time;   // 00102302 +68
+	EntTimes[idx].LadderTouch3      = gpGlobals->time;   // 00102324 +72
+	EntTimes[idx].NextHudMessage    = gpGlobals->time;   // 00102346 +76
+	EntTimes[idx].NextTalk          = gpGlobals->time;   // 00102368 +80
+	// 00102376: fld ds:flt_14418C again -- NeoTFClientPutInServer seeds this
+	// slot with RANDOM_LONG(15,30)+time, but the disconnect path has no call
+	// to pfnRandomLong anywhere in its 3702 bytes and just parks it far away.
+	EntTimes[idx].unk_84            = 1000000000.0;      // 00102382 +84
+	EntTimes[idx].NextMGBox         = gpGlobals->time;   // 001023AA +188
+	EntTimes[idx].LastLlamaSound    = 0;                 // 001023BE +88
+	EntTimes[idx].LastPainSound     = gpGlobals->time;   // 001023EA +24
+	EntTimes[idx].unk_92            = gpGlobals->time;   // 0010240C +92
+	EntTimes[idx].unk_96            = gpGlobals->time;   // 0010242E +96
+	EntTimes[idx].unk_128           = 0;                 // 00102442 +128
+	EntTimes[idx].unk_100           = 0;                 // 00102460 +100
+	EntTimes[idx].NextHeal          = 0;                 // 0010247E +132
+	EntTimes[idx].LastMP3           = gpGlobals->time;   // 001024AA +104
 
-	EntInfo[idx].DoneRespawnReset  = 0;
-	EntInfo[idx].SelectedSG        = NULL;
-	EntInfo[idx].SGCamFlags        = 0;
-	EntInfo[idx].AquaJetOn         = 0;
-	EntInfo[idx].UsedFlashGren     = 0;
-	EntInfo[idx].UsedLaserRocket   = 0;
-	EntInfo[idx].UsedAntiMissile   = 0;
-	EntInfo[idx].UsedMultigun      = 0;
-	EntInfo[idx].UsedRemotes       = 0;
-	EntInfo[idx].RemoteAmmo        = 0;
-	EntInfo[idx].UsedLandMines     = 0;
-	EntInfo[idx].UsedCages         = 0;
-	EntInfo[idx].UsedAntiGren      = 0;
-	EntInfo[idx].UsedSensorMines   = 0;
-	EntInfo[idx].JetpackOn         = 0;
-	EntInfo[idx].UsedTeleDisks     = 0;
-	EntInfo[idx].UsedTeleCharges   = 0;
-	EntInfo[idx].UsedFreezeThrower = 0;
+	// ---- 001024C5..001027AD -- EntInfo, 23 stores -------------------------
+	// The binary works on the low bytes of SGCamFlags / MGFlags, not the whole
+	// int: byte stores at +8/+9 and +16/+17.
+	unsigned char *pSGCam  = (unsigned char *)&EntInfo[idx].SGCamFlags;
+	unsigned char *pMGFlag = (unsigned char *)&EntInfo[idx].MGFlags;
 
-	EntInfo2[idx].Gagged         = 0;
-	EntInfo2[idx].Llama          = 0;
-	EntInfo2[idx].CurWeapon      = 0;
-	EntInfo2[idx].unk_12         = 0;
-	EntInfo2[idx].UsedShadowRing = 0;
-	EntInfo2[idx].UsedBouncePad  = 0;
-	EntInfo2[idx].SamLevel       = 0;
-	EntInfo2[idx].UsedSAM        = 0;
+	EntInfo[idx].UsedFlashGren     = 0;                  // 001024C5 +20
+	EntInfo[idx].UsedLaserRocket   = 0;                  // 001024E8 +24
+	EntInfo[idx].UsedAntiMissile   = 0;                  // 0010250B +28
+	EntInfo[idx].UsedMultigun      = 0;                  // 0010252E +32
+	EntInfo[idx].UsedRemotes       = 0;                  // 00102551 +36
+	EntInfo[idx].FlashGrenPrimed   = 0;                  // 00102571 +88
+	((unsigned char *)&EntInfo[idx].DoneRespawnReset)[0] = 0; // 0010259C +0
+	EntInfo[idx].SelectedSG        = 0;                  // 001025B8 +4
+	pSGCam[0]                      = 0;                  // 001025DB +8
+	pSGCam[1]                      = 0;                  // 001025F8 +9
+	EntInfo[idx].UsedLandMines     = 0;                  // 00102615 +44
+	EntInfo[idx].UsedAntiGren      = 0;                  // 00102638 +52
+	EntInfo[idx].UsedSensorMines   = 0;                  // 0010265B +56
+	EntInfo[idx].RemoteAmmo        = 0;                  // 0010267E +40
+	EntInfo[idx].JetpackOn         = 0;                  // 001026A1 +60
+	EntInfo[idx].UsedTeleDisks     = 0;                  // 001026C4 +64
+	EntInfo[idx].UsedTeleCharges   = 0;                  // 001026E7 +68
+	EntInfo[idx].UsedFreezeThrower = 0;                  // 0010270A +72
+	pMGFlag[0]                     = 0;                  // 0010272D +16
+	pMGFlag[1]                     = 0;                  // 0010274A +17
+	EntInfo[idx].SavedMaxspeed     = 0;                  // 00102767 +76
+	EntInfo[idx].MortarMarker      = 0;                  // 0010278A +80
+	EntInfo[idx].UsedMortar        = 0;                  // 001027AD +84
+	// Not reset here by 1.9: EntInfo+12 (AquaJetOn) and EntInfo+48 (UsedCages).
+	// Neither appears in the listing nor in the 19 EntInfo relocation addends,
+	// while all 19 siblings do relocate, so the absence is meaningful.
 
-	if(idx < NTF_MAX_ENTS)
+	// ---- 001027CE..00102A41 -- EntInfo2, 20 stores ------------------------
+	EntInfo2[idx].Gagged         = 0;                    // 001027CE +0
+	EntInfo2[idx].Llama          = 0;                    // 001027EF +4
+	EntInfo2[idx].UsedShadowRing = 0;                    // 00102810 +24
+	EntInfo2[idx].UsedBouncePad  = 0;                    // 00102831 +28
+	EntInfo2[idx].UsedSAM        = 0;                    // 00102852 +36
+	EntInfo2[idx].SamLevel       = 0;                    // 00102873 +32
+	EntInfo2[idx].UsedSnarks     = 0;                    // 00102894 +40
+	EntInfo2[idx].UsedSaberDisc  = 0;                    // 001028B5 +44
+	EntInfo2[idx].unk_12         = 0;                    // 001028D6 +12
+	EntInfo2[idx].UsedLadder     = 0;                    // 001028F7 +48
+	EntInfo2[idx].SnarkCount     = 0;                    // 00102918 +16
+	EntInfo2[idx].AnimTest       = 0;                    // 00102939 +52
+	EntInfo2[idx].UsedTripmines  = 0;                    // 0010295A +56
+	EntInfo2[idx].HideWeapon     = 0;                    // 0010297B +20
+	EntInfo2[idx].unk_68         = 0;                    // 0010299C +68
+	EntInfo2[idx].TransBeacon    = 0;                    // 001029BD +60
+	EntInfo2[idx].UsedPowerUp    = 0;                    // 001029DE +64
+	EntInfo2[idx].ForceTouchMG   = 0;                    // 001029FF +72
+	EntInfo2[idx].UsedFlare      = 0;                    // 00102A20 +76
+	EntInfo2[idx].ClassLock      = 0;                    // 00102A41 +80
+	// Not reset here by 1.9: EntInfo2+8 (CurWeapon).
+
+	// ---- 00102A5F..00102BF4 -- EntBool, 16 byte stores --------------------
+	// All 16 are `mov byte ptr, 0` (opcode C6) indexed by
+	// `lea eax,[edx+edx*8]` / [edx+eax*2] == stride 19.
+	// +0, +2 (MsgReceived) and +3 (DoneRespawnReset) are NOT touched.
+	EntBool[idx].HoverBoardOn   = 0;                     // 00102A5F +1
+	EntBool[idx].MenuA          = 0;                     // 00102A7A +4
+	EntBool[idx].MenuB          = 0;                     // 00102A95 +5
+	EntBool[idx].unk_6          = 0;                     // 00102AB0 +6
+	EntBool[idx].SaberDiscOut   = 0;                     // 00102ACB +7
+	EntBool[idx].unk_8          = 0;                     // 00102AE6 +8
+	EntBool[idx].Frozen         = 0;                     // 00102B01 +9
+	EntBool[idx].unk_10         = 0;                     // 00102B1C +10
+	EntBool[idx].AirPodOut      = 0;                     // 00102B37 +11
+	EntBool[idx].SnarkCamOn     = 0;                     // 00102B52 +12
+	EntBool[idx].unk_13         = 0;                     // 00102B6D +13
+	EntBool[idx].unk_14         = 0;                     // 00102B88 +14
+	EntBool[idx].DrivingVehicle = 0;                     // 00102BA3 +15
+	EntBool[idx].AntiGrenHeal   = 0;                     // 00102BBE +16
+	EntBool[idx].unk_17         = 0;                     // 00102BD9 +17
+	EntBool[idx].Barnacled      = 0;                     // 00102BF4 +18
+
+	// ---- 00102C16..00102C7C -- EntChar, 4 byte stores ---------------------
+	// 546-byte rows, indexed by shl/add/shl/add == 273*idx then [eax*2].
+	// [0] player IP (NeoTFClientConnect), [128] status-bar text,
+	// [416] the pending HudTextPro string.
+	if(idx >= 0 && idx < NTF_MAX_ENTS)
 	{
-		EntChar[idx][0]   = 0;   // player IP
-		EntChar[idx][64]  = 0;
-		EntChar[idx][96]  = 0;
-		EntChar[idx][128] = 0;   // status-bar text
+		EntChar[idx][0]   = 0;                           // 00102C16 +0
+		EntChar[idx][128] = 0;                           // 00102C38 +128
+		EntChar[idx][384] = 0;                           // 00102C5A +384
+		EntChar[idx][416] = 0;                           // 00102C7C +416
 	}
 
+	// ---- 00102C95..00102CB1 -- SpyInfo ------------------------------------
+	SpyInfo[idx].DisguiseClass = CLASS_SPY;              // 00102C95 +4 (imm 8)
+	SpyInfo[idx].DisguiseTeam  = 0;                      // 00102CB1 +0
+
+	// ---- 00102CD0..00102D2A -- CurrAmmo -----------------------------------
+	// [32]/[33] are the live grenade counts, [36]/[37] their backups.
+	CurrAmmo[idx][32] = -1;                              // 00102CD0 +128
+	CurrAmmo[idx][33] = -1;                              // 00102CEE +132
+	CurrAmmo[idx][36] = 0;                               // 00102D0C +144
+	CurrAmmo[idx][37] = 0;                               // 00102D2A +148
+
+	// ---- 00102D34 ---------------------------------------------------------
 	if(FStrEq(STRING(pEntity->v.classname), "player"))
 	{
-		NTF_InitPlayerWaypoints(pEntity);
-		NTF_InitPlayerVars(pEntity);
-		NTF_InitPlayerList(pEntity);
+		NTF_InitPlayerWaypoints(pEntity);                // 00102D67
+		NTF_InitPlayerVars(pEntity);                     // 00102D70
+		NTF_InitPlayerList(pEntity);                     // 00102D7C
 	}
 	return 0;
 }
@@ -6427,13 +6721,18 @@ void NeoTFUpdateStatusBar(edict_t *pEntity)
 		return;
 
 	// Remember the last player name looked at.
+	//
+	// Row byte 384, not 64: Hex-Rays renders these accesses off a base it
+	// calls s1, and s1 is EntChar+320, so its s1[546*i+64] is row byte
+	// 320+64 = 384. This function's EntChar relocations are +0, +128 and
+	// +384; row bytes 64 and 96 are never referenced anywhere in the binary.
 	if(NeoTFIsPlayer(pHit))
 	{
 		char dest[32];
 		strncpy(dest, STRING(pHit->v.netname), 31);
 		dest[31] = 0;
-		if(strcmp(dest, &EntChar[idx][64]))
-			strcpy(&EntChar[idx][64], dest);
+		if(strcmp(dest, &EntChar[idx][384]))
+			strcpy(&EntChar[idx][384], dest);
 	}
 
 	// Only describe entities owned by us or by a hostile (non-ally) team --
