@@ -1509,8 +1509,14 @@ void NeoTFShadowRing(edict_t *pEntity)
 //
 // Read from binary except for the two sound-cue windows at the top, which are
 // RECONSTRUCTED: Hex-Rays reuses one x87 status word across two different
-// comparisons there, so the literal decompile is self-contradictory. The
-// constants (15 / 2.5 / 2.0) and both wav names are read, the nesting is not.
+// comparisons there, so the literal decompile is self-contradictory. Every
+// bound and both wav names are read out of .rodata; the nesting is not.
+//
+// The upper bound of the fading window is its own .rodata double, loaded at
+// 0x0009D890, and is NOT the same value as the lower bound of the steady-hum
+// window at 0x0009D838 -- that is why the two windows do not meet. The steady
+// window's own upper bound is the clamped cvar, so the fading window is only
+// ever entered through the 0x0009D843 fall-through, never from above.
 //
 // The interesting behaviour is the turret check: while ANY monster_turret /
 // monster_sentry / monster_miniturret within 512 units has line of sight to
@@ -1523,19 +1529,22 @@ bool NeoTFShadowRingThink(edict_t *pEntity)
 	bool bSeen;
 	bool bGone;
 	float flRemaining;
+	float flTime;
 
-	NTF_SetCvarLimits("ntf_shadowring_time", 15, 25);
+	flTime = NTF_SetCvarLimits("ntf_shadowring_time", 15, 25);
 
 	pOwner = pEntity->v.euser1;
 	flRemaining = EntTimes[ENTINDEX(pOwner)].ShadowRingEnd - gpGlobals->time;
 
-	if(flRemaining < 15 && flRemaining >= 2.5)
+	if(flRemaining <= flTime && flRemaining >= 2.5)
 	{
 		// Steady "you are invisible" hum, rate limited by fuser1 below.
-		if(pEntity->v.fuser1 < gpGlobals->time)
+		// 0x0009D859 is the strictly-greater form, so the stamp landing
+		// exactly on now still plays.
+		if(pEntity->v.fuser1 <= gpGlobals->time)
 			EMIT_SOUND_DYN2(pEntity, CHAN_ITEM, "items/inv1.wav", 1.0, 0.8, 0, 100);
 	}
-	else if(flRemaining < 2.5 && flRemaining >= 2.0)
+	else if(flRemaining <= 2.15 && flRemaining >= 2.0)
 	{
 		EMIT_SOUND_DYN2(pEntity, CHAN_ITEM, "items/inv2.wav", 1.0, 0.8, 0, 100);
 		NeoTFTalkEntity(pOwner, "Ring Of Shadows magic is fading...\n");
@@ -1780,11 +1789,12 @@ void NeoTFSnarkDeploy(edict_t *pEntity)
 		return;
 	}
 
-	// out of budget
+	// Out of budget. This arm has its own message, pushed straight to
+	// NeoTFNoSpamTalkEntity at 0x000BBB55 with no sprintf -- it is NOT the
+	// live-cap message reused, which is what this used to say.
 	if(bBuildCmd && EntInfo2[iIndex].UsedSnarks >= iMax && !pEntity->v.deadflag)
 	{
-		sprintf(szMsg, "> You are only allowed %d live Snarks at one time.\n", 3);
-		NeoTFNoSpamTalkEntity(pEntity, szMsg);
+		NeoTFNoSpamTalkEntity(pEntity, "> You have no more Snarks left.\n");
 		return;
 	}
 
@@ -3414,16 +3424,25 @@ void NeoTFSaberDiscTouch(edict_t *pEntity, edict_t *pOther)
 // ---------------------------------------------------------------------------
 // NTF_StickyLandMineDeploy @ 00091898
 //
-// Read from pseudocode; all four messages recovered from the raw disassembly.
+// Read from pseudocode; all six messages recovered from the raw disassembly.
 // Sticks a mine to whatever world surface the player is looking at within 96
 // units, oriented to the surface normal. Refuses on anything that is not
 // "worldspawn", inside a respawn, or within 20 units of another mine.
+//
+// The refusal is NOT one message. The binary carries a reason code in ebx and
+// dispatches on it once, at the very end, in the compare ladder at 0x00091E82:
+// 1 is the generic refusal (the default set at 0x00091AAC), 2 is set at
+// 0x00091AC7 when the aim trace reached its full length, 3 is set at 0x00091B8B
+// when a live mine is inside the proximity radius, and 0 (0x00091E74) is the
+// success path that says nothing. The 2 and 3 arms were previously collapsed
+// into the generic one.
 // ---------------------------------------------------------------------------
 void NTF_StickyLandMineDeploy(edict_t *pEntity)
 {
 	int iMax;
 	int iArmor;
 	int iIndex;
+	int iReason;
 	bool bBlocked;
 	bool bPlaced;
 	Vector vecAngles;
@@ -3467,6 +3486,13 @@ void NTF_StickyLandMineDeploy(edict_t *pEntity)
 	UTIL_TraceLine(vecSrc, vecSrc + gpGlobals->v_forward * 96, dont_ignore_monsters, pEntity, &tr);
 
 	bPlaced = false;
+	iReason = 1;
+
+	// 0x00091AB4: the fraction is tested twice against the same status word --
+	// once to pick the reason code and once to branch -- so a trace that ran to
+	// its full length skips the whole build block with reason 2 already set.
+	if(tr.flFraction >= 1.0)
+		iReason = 2;
 
 	if(tr.flFraction < 1.0)
 	{
@@ -3479,6 +3505,7 @@ void NTF_StickyLandMineDeploy(edict_t *pEntity)
 			if((pCEntity->pev->origin - vecPos).Length() < 20)
 			{
 				bBlocked = true;
+				iReason = 3;
 				break;
 			}
 		}
@@ -3525,11 +3552,25 @@ void NTF_StickyLandMineDeploy(edict_t *pEntity)
 			// is how a thrown mine only becomes live once it lands.
 			pMine->v.flags |= FL_ONGROUND;
 			bPlaced = true;
+			iReason = 0;
 		}
 	}
 
 	if(!bPlaced)
-		NeoTFNoSpamTalkEntity(pEntity, "> Error: Can't place Sticky Mines here!\n");
+	{
+		switch(iReason)
+		{
+		case 1:
+			NeoTFNoSpamTalkEntity(pEntity, "> Error: Can't place Sticky Mines here!\n");
+			break;
+		case 2:
+			NeoTFNoSpamTalkEntity(pEntity, "> Error: No surface in range!\n");
+			break;
+		case 3:
+			NeoTFNoSpamTalkEntity(pEntity, "> Error: Too close to another Mine!\n");
+			break;
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -3714,8 +3755,15 @@ bool NeoTFLandMineThink(edict_t *pEntity)
 	CBaseEntity *pCEntity;
 	bool bGone;
 	bool bWrongTeam;
+	Vector vecBOrigin;
 
-	if(UTIL_PointContents(pEntity->v.origin) == CONTENTS_SOLID || NeoTFNoBuildAreas(pEntity, 64))
+	// 0x00091F00 traces the contents at the brush-model centre, not at
+	// pev->origin. For the mine the two are the same only while its bbox is
+	// symmetric about the origin, so this has to go through VecBModelOrigin to
+	// match -- the destroy-arm below still uses pev->origin directly, as read.
+	vecBOrigin = VecBModelOrigin(pEntity);
+
+	if(UTIL_PointContents(vecBOrigin) == CONTENTS_SOLID || NeoTFNoBuildAreas(pEntity, 64))
 		pEntity->v.health -= 10.0;
 
 	// an enemy EMP grenade nearby sets health to -1

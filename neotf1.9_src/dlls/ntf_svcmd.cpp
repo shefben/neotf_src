@@ -31,6 +31,8 @@
 // ---------------------------------------------------------------------------
 extern void  NTF_FillPlayerList(void);
 extern bool  NTF_IsInfected(edict_t *pEntity);
+// Spelt exactly as ntf_monsters.h declares it so no second overload appears.
+extern bool  FVectorEq(const Vector &a, const Vector &b);                    // 0011439c
 
 // The monster-subsystem spawners ntfsv_create drives. Declared here rather
 // than including ntf_monsters.h, which pulls in the whole tank/tentacle
@@ -394,7 +396,9 @@ void NTF_SVConCommand(void)
 
 			pPlayer->v.rendercolor = vecColor;
 
-			if(vecColor == g_vecZero)
+			// FVectorEq, not Vector::operator== -- the binary calls the helper
+			// here, same as the neotf_glow arms in NeoTF_AdminCommands.
+			if(FVectorEq(vecColor, g_vecZero))
 			{
 				pPlayer->v.renderamt = 255;
 				pPlayer->v.renderfx = kRenderFxNone;

@@ -49,6 +49,10 @@ typedef struct {
 extern bool mr_meta;						// meta_api.cpp
 extern gamedll_funcs_t *gpGamedllFuncs;		// meta_api.cpp
 
+// Defined in neotf.cpp, declared in ntf_monsters.h which this TU does not
+// include; signature settled against FVectorEq__FRC6VectorT0 @ 0011439c.
+extern bool FVectorEq(const Vector &a, const Vector &b);
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -111,6 +115,11 @@ static bool ComW(const char *pszCmd)
 // '#', '/', LF or CR are skipped. The id half is capped at 80 characters
 // (the scan aborts at column 80 or at the first CR/LF). The auth half must be
 // entirely numeric or the line is rejected with an error to the log.
+//
+// The path is spelt out at all three uses rather than taken from NTF_AUTHFILE,
+// for the same reason as NeoTFWriteMsg below: the binary carries the literal in
+// this function's own .rodata references (00088ca2 fopen, 00088cb8 the "unable
+// to open" log, 00088f20 the "read N entries" log).
 //-----------------------------------------------------------------------------
 void NeoTFReadAuthList(void)
 {
@@ -132,10 +141,11 @@ void NeoTFReadAuthList(void)
 	}
 	ntf_authlist = NULL;
 
-	fp = fopen(NTF_AUTHFILE, "r");
+	fp = fopen("tfc/addons/NeoTF/ntf_users.ini", "r");
 	if(!fp)
 	{
-		UTIL_LogPrintf("[NEOTF] Unable to open %s.  No authentication will be performed.\n", NTF_AUTHFILE);
+		UTIL_LogPrintf("[NEOTF] Unable to open %s.  No authentication will be performed.\n",
+		               "tfc/addons/NeoTF/ntf_users.ini");
 		return;
 	}
 
@@ -220,7 +230,7 @@ void NeoTFReadAuthList(void)
 		}
 	}
 
-	UTIL_LogPrintf("[NEOTF] Read %d entries from %s\n", count, NTF_AUTHFILE);
+	UTIL_LogPrintf("[NEOTF] Read %d entries from %s\n", count, "tfc/addons/NeoTF/ntf_users.ini");
 }
 
 //-----------------------------------------------------------------------------
@@ -4217,8 +4227,8 @@ int NeoTF_ClassMenuSelect(edict_t *pEntity)
 //
 // Every "do something clever" command word is listed here, and if
 // ntf_cage_cmdkill is set, issuing ANY of them kills the caged player instead
-// of running it. If the cvar is clear the command simply falls through to its
-// real handler.
+// of running it. If the cvar is clear the command is still swallowed, but the
+// player is told so instead of being killed (000f8088).
 //
 // THIS IS WHY several words -- voxtime, neotime, togglemenu, specialmenu,
 // tele, warpjump, radar, toggleview, togglehover, toggleboost, remote,
@@ -4226,7 +4236,9 @@ int NeoTF_ClassMenuSelect(edict_t *pEntity)
 // occurrence is the trap, not the command body. Anyone meeting this list
 // first will misread it as the implementation.
 //
-// Returns 1 when the player was killed for it, 0 to fall through.
+// Returns 1 for any word in the table -- both arms at 000f8083 and 000f8094
+// reach the same "mov eax,1" at 000f7235 -- and 0 only when the player is not
+// caged or the word is not in the table.
 //-----------------------------------------------------------------------------
 static char *g_szCagedKillCmds[] =
 {
@@ -4258,10 +4270,11 @@ int NeoTF_CagedCommandKill(edict_t *pEntity)
 
 		if(CVAR_GET_FLOAT("ntf_cage_cmdkill"))
 		{
-			NeoTFExecClientCommand(pEntity, "kill;");
+			NeoTFExecClientCommand(pEntity, "kill;");	// 000f807e
 			return 1;
 		}
-		return 0;
+		NeoTFNoSpamTalkEntity(pEntity, "> Your Command was blocked.\n");	// 000f8094
+		return 1;
 	}
 
 	return 0;
@@ -4371,8 +4384,14 @@ static int NTF_TriggerHurtDamageType(const char *pszType)
 	if(FStrEq(pszType, "caltrop"))		return 0x40000000;	// TFC DMG_CALTROP
 	if(FStrEq(pszType, "halluc"))		return 0x80000000;	// TFC DMG_HALLUC
 
-	// "generic" is compared and the result thrown away; every unrecognised
-	// word lands here too.
+	// The "generic" arm is real source: 000a88d0 and 000a8ca0 still issue the
+	// strcmp against Cmd_Argv(2) / Cmd_Argv(1). gcc then folded the arm into
+	// the fallthrough (000a88de / 000a8cae zero eax whatever strcmp returned)
+	// because both yield the same value, so keeping it costs nothing and is
+	// what was written.
+	if(FStrEq(pszType, "generic"))		return 0;
+
+	// Every unrecognised word lands here too.
 	return 0;
 }
 
@@ -7142,7 +7161,8 @@ int NeoTF_AdminCommands(edict_t *pEntity)
 			}
 
 			pTarget->v.rendercolor = vecColor;
-			if(vecColor == g_vecZero)
+			// 000aba49 / 000abe99 -- the test is FVectorEq, not operator==.
+			if(FVectorEq(vecColor, g_vecZero))
 			{
 				pTarget->v.renderamt = 255;
 				pTarget->v.renderfx = kRenderFxNone;

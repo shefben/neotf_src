@@ -1550,13 +1550,15 @@ void NeoTFGlyph(edict_t *pEntity)
    	if(Cmd_Argc()==1 && (FStrEq(Cmd_Argv(0),"glyph_list") || FStrEq(Cmd_Argv(0),"icon_list")))
     {
         pCEntity = CBaseEntity::Instance(pEntity);
+    	// 00104fc5 / 00105016: the list arm calls ClientPrint on the edict
+    	// directly, it does not go through CBaseEntity::PrintConsole.
     	for(counter=0;counter<GlyphCount;counter++)
         {
         	sprintf(tString, "> Glyph: %s\n", Glyph[counter].Name);
-        	pCEntity->PrintConsole(tString);
+        	ClientPrint(ENT(pCEntity->pev), HUD_PRINTCONSOLE, tString);
         }
         sprintf(tString, "> %d glyphs.\n", GlyphCount);
-        pCEntity->PrintConsole(tString);
+        ClientPrint(ENT(pCEntity->pev), HUD_PRINTCONSOLE, tString);
     }
 }
 
@@ -1601,6 +1603,16 @@ void NeoTFLoadGlyphs(void)
 // NeoTF 1.9: NeoTFFlashGren now lives in ntf_specials.cpp -- the 1.9 body is a
 // rewrite rather than a patched 1.1 body. Prototype in ntf_specials.h.
 
+// NeoTFPlayerView lives in ntf_specials.cpp, whose header this TU does not
+// include; signature settled against NeoTFPlayerView__FP7edict_s.
+extern edict_t *NeoTFPlayerView(edict_t *pEntity);
+
+//  NeoTFSGCamera @ 00105da8  (NeoTFSGCamera__FP7edict_s)
+//
+// 1.9 differences from the 1.1 body: every arm that actually does something
+// ends in NeoTFLogCommand, and the "+sgcam" guard is no longer the SGCamFlags
+// byte -- 00105ef6 gates the arm on the player still looking through his own
+// eyes (pEntity == NeoTFPlayerView(pEntity)).
 void NeoTFSGCamera(edict_t *pEntity)
 {
 	if(FStrEq(Cmd_Argv(0), "sgcam_switch"))
@@ -1615,50 +1627,46 @@ void NeoTFSGCamera(edict_t *pEntity)
         {
         	NeoTFDeactivateRemoteCamera(pEntity);
         	NeoTFActivateRemoteCamera(pEntity, INDEXENT(EntInfo[ENTINDEX(pEntity)].SelectedSG));
+        	NeoTFLogCommand(pEntity, "sgcam_switch");	// 00105ec4
         }
     }
 
-    if(FStrEq(Cmd_Argv(0), "+sgcam") && !EntInfo[ENTINDEX(pEntity)].SGCamFlags)
+    // 00105eec/00105f00 -- both tests must pass to enter the arm.
+    if(FStrEq(Cmd_Argv(0), "+sgcam") && pEntity == NeoTFPlayerView(pEntity))
     {
     	edict_t *pSelected;
+    	bool bSwitched = false;						// 00105f06
         pSelected = INDEXENT(EntInfo[ENTINDEX(pEntity)].SelectedSG);
-    	if(pSelected && !pSelected->free)
+    	if(pSelected && !pSelected->free && FStrEq(STRING(pSelected->v.classname), "building_sentrygun") && NeoTFGetSGTeam(pSelected)==pEntity->v.team)
         {
-        	if(FStrEq(STRING(pSelected->v.classname), "building_sentrygun") && NeoTFGetSGTeam(pSelected)==pEntity->v.team)
+        	NeoTFDeactivateRemoteCamera(pEntity);
+        	NeoTFActivateRemoteCamera(pEntity, pSelected);
+            EntInfo[ENTINDEX(pEntity)].SGCamFlags = 1;
+            bSwitched = true;
+        }
+        else
+        {
+        	// gcc tail-duplicated this block at 00105f8a and 00106075, one
+        	// copy per way the test above can fail; they are identical.
+        	EntInfo[ENTINDEX(pEntity)].SelectedSG = NeoTFGetNextSG(pEntity);
+            pSelected = INDEXENT(EntInfo[ENTINDEX(pEntity)].SelectedSG);
+            if(pSelected && !pSelected->free && FStrEq(STRING(pSelected->v.classname), "building_sentrygun") && NeoTFGetSGTeam(pSelected)==pEntity->v.team)
             {
             	NeoTFDeactivateRemoteCamera(pEntity);
 	        	NeoTFActivateRemoteCamera(pEntity, pSelected);
                 EntInfo[ENTINDEX(pEntity)].SGCamFlags = 1;
-            }
-            else
-            {
-            	EntInfo[ENTINDEX(pEntity)].SelectedSG = NeoTFGetNextSG(pEntity);
-                pSelected = INDEXENT(EntInfo[ENTINDEX(pEntity)].SelectedSG);
-                if(pSelected && !pSelected->free && FStrEq(STRING(pSelected->v.classname), "building_sentrygun") && NeoTFGetSGTeam(pSelected)==pEntity->v.team)
-                {
-                	NeoTFDeactivateRemoteCamera(pEntity);
-		        	NeoTFActivateRemoteCamera(pEntity, pSelected);
-	                EntInfo[ENTINDEX(pEntity)].SGCamFlags = 1;
-                }
+                bSwitched = true;					// 0010614b
             }
         }
-        else
-        {
-	        EntInfo[ENTINDEX(pEntity)].SelectedSG = NeoTFGetNextSG(pEntity);
-            pSelected = INDEXENT(EntInfo[ENTINDEX(pEntity)].SelectedSG);
-            if(pSelected && !pSelected->free && FStrEq(STRING(pSelected->v.classname), "building_sentrygun") && NeoTFGetSGTeam(pSelected)==pEntity->v.team)
-            {
-            NeoTFDeactivateRemoteCamera(pEntity);
-	       	NeoTFActivateRemoteCamera(pEntity, pSelected);
-            EntInfo[ENTINDEX(pEntity)].SGCamFlags = 1;
-            }
-        }
+        if(bSwitched)
+        	NeoTFLogCommand(pEntity, "+sgcam");		// 0010615e
     }
 
     if(FStrEq(Cmd_Argv(0), "-sgcam") && EntInfo[ENTINDEX(pEntity)].SGCamFlags)
     {
     	NeoTFDeactivateRemoteCamera(pEntity);
         EntInfo[ENTINDEX(pEntity)].SGCamFlags = 0;
+        NeoTFLogCommand(pEntity, "-sgcam");			// 001061de
     }
 }
 
@@ -3926,9 +3934,9 @@ char *UTIL_MaxPlayerName(edict_t *pEntity)
 // ===== callers unblocked above =====
 
 // NTF_GiveClassTFCWeapon @ 00116a1c -- give the TFC loadout for the player class.
-void NTF_GiveClassTFCWeapon(edict_t *pEntity)
+int NTF_GiveClassTFCWeapon(edict_t *pEntity)
 {
-	if(!NeoTFIsPlayer(pEntity)) return;
+	if(!NeoTFIsPlayer(pEntity)) return 0;   // 00116A37 xor eax,eax
 	switch(pEntity->v.playerclass)
 	{
 	case 1:
@@ -3963,7 +3971,8 @@ void NTF_GiveClassTFCWeapon(edict_t *pEntity)
 		NTF_GiveTFCWeapon(pEntity, "tf_weapon_supershotgun");
 		NTF_GiveTFCWeapon(pEntity, "tf_weapon_superng");
 		NTF_GiveTFCWeapon(pEntity, "tf_weapon_shotgun");
-		NeoTFExecClientCommand(pEntity, "tf_weapon_shotgun");
+		// 00116ba1: the medic arm selects the medikit, not the shotgun.
+		NeoTFExecClientCommand(pEntity, "tf_weapon_medikit;");
 		break;
 	case 6:
 		NTF_GiveTFCWeapon(pEntity, "tf_weapon_axe");
@@ -3984,7 +3993,8 @@ void NTF_GiveClassTFCWeapon(edict_t *pEntity)
 		NTF_GiveTFCWeapon(pEntity, "tf_weapon_tranq");
 		NTF_GiveTFCWeapon(pEntity, "tf_weapon_supershotgun");
 		NTF_GiveTFCWeapon(pEntity, "tf_weapon_ng");
-		NeoTFExecClientCommand(pEntity, "tf_weapon_ng");
+		// 00116c77: the spy arm selects the knife, not the nailgun.
+		NeoTFExecClientCommand(pEntity, "tf_weapon_knife;");
 		break;
 	case 9:
 		NTF_GiveTFCWeapon(pEntity, "tf_weapon_spanner");
@@ -3997,8 +4007,14 @@ void NTF_GiveClassTFCWeapon(edict_t *pEntity)
 		NeoTFExecClientCommand(pEntity, "tf_weapon_axe;");
 		break;
 	default:
-		break;
+		// 00116CD5 zeroes the result register on the default arm,
+		// which the jump table also routes cases 0 and 10 to.
+		return 0;
 	}
+
+	// esi is set to 1 at 00116A46 before the switch and moved to eax
+	// at 00116CD7, so every matched class reports 1.
+	return 1;
 }
 
 // NTF_IsInfected @ 00116e10 -- player carries a biocannon timer infection (enemy IFF).
@@ -4547,8 +4563,8 @@ void NeoTFUndisguiseSpy(edict_t *pEntity)
 	itg.goal_result = 17;
 	NTF_Set_ITG_KeyVal(pMarker, itg);
 
-	DispatchSpawn(pMarker);
-	DispatchUse(pMarker, pEntity);
+	m_DispatchSpawn(pMarker);
+	m_DispatchUse(pMarker, pEntity);
 	pMarker->v.euser1 = pEntity;
 	pMarker->v.angles = g_vecZero;
 	pMarker->v.origin = pEntity->v.origin;
@@ -5237,7 +5253,7 @@ void NTF_KillPlayer(edict_t *pVictim, edict_t *pAttacker, const char *pszWeapon)
 	const char *pszDeath = pszWeapon ? pszWeapon : "worldspawn";
 
 	edict_t *pHurt = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-	DispatchSpawn(pHurt);
+	m_DispatchSpawn(pHurt);
 	pHurt->v.dmg = pVictim->v.health + 10.0;
 
 	float flViewOfs = 36.0;

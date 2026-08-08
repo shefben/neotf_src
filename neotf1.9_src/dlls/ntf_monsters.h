@@ -209,7 +209,7 @@ extern float UTIL_CeilingZ(const Vector &vecOrigin);                            
 extern bool  UTIL_WeaponStrip(edict_t *pEntity);                                            // 00116900
 extern void  UTIL_KillEntityByOwner(edict_t *pOwner, int iMode, char *pszClassname);        // 0012c0fc
 extern edict_t *UTIL_GetEntityByOwner(edict_t *pOwner, int iMode, char *pszClassname);      // 0012c048
-extern void  NTF_GiveClassTFCWeapon(edict_t *pEntity);                                      // 00116a1c
+extern int   NTF_GiveClassTFCWeapon(edict_t *pEntity);                                      // 00116a1c
 extern edict_t *NTF_SpawnRocket(const Vector &vecOrigin, const Vector &vecDir,
                                 int iSpeed, edict_t *pOwner);                               // 000caf60
 extern void  NTF_FireBullets(edict_t *pEntity, int cShots, const Vector &vecSrc,

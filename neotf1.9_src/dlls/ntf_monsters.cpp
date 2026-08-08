@@ -3744,6 +3744,17 @@ bool NTF_TankThink(edict_t *pEntity)
 				szMsg[0] = 0;
 				sprintf(szMsg, "Press your 'USE' key to enter\n or exit the Tank\n");
 				ClientPrint(pPlayer, HUD_PRINTCENTER, szMsg);
+
+				// DELIBERATE: the second format at 0x000ED41F reuses the same
+				// buffer and is then never read -- no LogPrintf, no ALERT, no
+				// ClientPrint follows it, unlike the sibling trace at
+				// 0x000ED652 which does log. There is no devmode gate here
+				// either; the only gate is the fuser4 rate limit above. The
+				// call is kept because the shipped code makes it.
+				szMsg[0] = 0;
+				sprintf(szMsg, "NEOTANK%d, In CTRL_NODRIVER: Send huduse to player index %d.\n",
+				        idx, ENTINDEX(pPlayer));
+
 				pEntity->v.fuser4 = gpGlobals->time + 3.0;
 			}
 
