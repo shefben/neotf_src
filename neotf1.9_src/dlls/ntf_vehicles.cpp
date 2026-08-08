@@ -1503,7 +1503,11 @@ int NTF_TransBeaconThink(edict_t *pBeacon)
 
 		for (int g = 0; g < 4; g++)
 		{
-			Vector vecVel = Vector(0, 0, RANDOM_FLOAT(-200.0, -128.0));
+			// -196, not -200: the constant at 00141630 is the f32 -196.0, and
+			// all four unrolled copies of this block (000E4310, 000E4509,
+			// 000E4702, 000E48F9) push that same slot as RANDOM_FLOAT's first
+			// argument. The loop here stands in for those four blocks.
+			Vector vecVel = Vector(0, 0, RANDOM_FLOAT(-196.0, -128.0));
 
 			Vector vecPos = pev->origin
 			              + vecFwd   * flFwdOfs[g]

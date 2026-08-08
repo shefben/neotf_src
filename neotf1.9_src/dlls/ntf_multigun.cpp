@@ -204,7 +204,7 @@ int NeoTFKillMG(edict_t *pPlayer, edict_t *pMultigun, char *pszExtra)
 	edict_t *pBomb;
 
 	pBomb = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-	DispatchSpawn(pBomb);
+	m_DispatchSpawn(pBomb);
 	pBomb->v.origin = pMultigun->v.origin;
 	pBomb->v.velocity = Vector(0, 0, 0);
 	pBomb->v.dmg = 100;
@@ -377,7 +377,7 @@ void NeoTFMultigunBuild(edict_t *pEntity)
 		NTF_AdjustPlayerCellAmmo(pEntity, -Cost);
 
 		pMultigun = CREATE_NAMED_ENTITY(MAKE_STRING("info_target"));
-		DispatchSpawn(pMultigun);
+		m_DispatchSpawn(pMultigun);
 		pMultigun->v.origin = tr.vecEndPos;
 		pMultigun->v.angles = pEntity->v.v_angle;
 		pMultigun->v.angles.x = 0;
@@ -500,7 +500,7 @@ bool NeoTFMultigunThink(edict_t *pEntity)
 			MESSAGE_END();
 
 			pBomb = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-			DispatchSpawn(pBomb);
+			m_DispatchSpawn(pBomb);
 			pBomb->v.origin = pEntity->v.origin;
 			pBomb->v.velocity = Vector(0, 0, 0);
 			pBomb->v.dmg = 330;
@@ -620,7 +620,7 @@ bool NeoTFMultigunThink(edict_t *pEntity)
 	if(!pEntity->v.deadflag)
 	{
 		pBomb = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-		DispatchSpawn(pBomb);
+		m_DispatchSpawn(pBomb);
 		pBomb->v.origin = pEntity->v.origin;
 		pBomb->v.velocity = Vector(0, 0, 0);
 		pBomb->v.dmg = 100;
@@ -1113,7 +1113,7 @@ bool NeoTFFlamegunThink(edict_t *pEntity)
 				pEntity->v.euser3->v.fuser2 = gpGlobals->time + 3.0;
 
 			pBurst = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-			DispatchSpawn(pBurst);
+			m_DispatchSpawn(pBurst);
 			pBurst->v.classname = MAKE_STRING("ntf_flamegun_burst");
 			pBurst->v.movetype = MOVETYPE_FLY;
 			SET_MODEL(pBurst, "models/bomblet.mdl");
@@ -1312,7 +1312,7 @@ bool NeoTFCrowbarMGThink(edict_t *pEntity)
 				pEntity->v.euser3->v.fuser2 = gpGlobals->time + 3.0;
 
 			pBar = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-			DispatchSpawn(pBar);
+			m_DispatchSpawn(pBar);
 			pBar->v.classname = MAKE_STRING("ntf_crowbar_shooter");
 			pBar->v.movetype = MOVETYPE_FLY;
 			SET_MODEL(pBar, "models/w_crowbar.mdl");
@@ -1542,7 +1542,7 @@ bool NeoTFGrenLaunchThink(edict_t *pEntity)
 			}
 
 			pGren = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-			DispatchSpawn(pGren);
+			m_DispatchSpawn(pGren);
 			pGren->v.classname = MAKE_STRING("ntf_gl_grenade");
 			SET_MODEL(pGren, "models/mirv_grenade.mdl");
 			pGren->v.movetype = MOVETYPE_BOUNCE;
@@ -1607,7 +1607,7 @@ void NeoTFGrenlaunchBombs(edict_t *pEntity)
 
 	// ---- bomblet 1 -------------------------------------------------------
 	pB1 = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-	DispatchSpawn(pB1);
+	m_DispatchSpawn(pB1);
 	pB1->v.classname = MAKE_STRING("ntf_gl_grenade");
 	SET_MODEL(pB1, "models/bomblet.mdl");
 	pB1->v.gravity = 0.5;
@@ -1633,7 +1633,7 @@ void NeoTFGrenlaunchBombs(edict_t *pEntity)
 
 	// ---- bomblet 2 -------------------------------------------------------
 	pB2 = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-	DispatchSpawn(pB2);
+	m_DispatchSpawn(pB2);
 	pB2->v.classname = MAKE_STRING("ntf_gl_grenade");
 	SET_MODEL(pB2, "models/bomblet.mdl");
 	pB2->v.gravity = 0.5;
@@ -1710,7 +1710,7 @@ bool NeoTFRockLaunchThink(edict_t *pEntity)
 
 			EMIT_SOUND_DYN2(pEntity, CHAN_WEAPON, "weapons/sgun1.wav", 1.0, 0.8, 0, PITCH_NORM);
 			pRocket = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-			DispatchSpawn(pRocket);
+			m_DispatchSpawn(pRocket);
 			pRocket->v.classname = MAKE_STRING("ntf_rocket");
 			UTIL_MakeVectors(pEntity->v.angles);
 
@@ -1797,7 +1797,7 @@ bool NeoTFLRLaunchThink(edict_t *pEntity)
 			pRocket = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
 			pRocket->v.origin = vecSrc;
 			pRocket->v.owner = pEntity->v.owner;
-			DispatchSpawn(pRocket);
+			m_DispatchSpawn(pRocket);
 			pRocket->v.angles = Vector(90, 0, 0);
 			pRocket->v.velocity = pEntity->v.velocity + Vector(0, 0, 256);
 			pRocket->v.team = pEntity->v.team;
@@ -1948,7 +1948,7 @@ bool NeoTFDisplacerThink(edict_t *pEntity)
 			pEntity->v.renderfx = kRenderFxNone;
 
 			pZap = CREATE_NAMED_ENTITY(MAKE_STRING("info_target"));
-			DispatchSpawn(pZap);
+			m_DispatchSpawn(pZap);
 			if(pVictim->v.flags & FL_DUCKING)
 			{
 				pZap->v.origin = pVictim->v.origin + Vector(0, 0, 18);
@@ -2148,7 +2148,7 @@ bool NeoTFBioCannonThink(edict_t *pEntity)
 				pEntity->v.euser3->v.fuser2 = gpGlobals->time + 1.0;
 
 			pSkull = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-			DispatchSpawn(pSkull);
+			m_DispatchSpawn(pSkull);
 			pSkull->v.classname = MAKE_STRING("ntf_biocannon_skull");
 			pSkull->v.movetype = MOVETYPE_FLY;
 			SET_MODEL(pSkull, "models/hgibs.mdl");
@@ -2315,7 +2315,7 @@ bool NeoTFBioCannonInfectThink(edict_t *pEntity)
 			NTFEntTimes[ENTINDEX(pEntity->v.euser2)].f[NTFT_POISONICON] = 0;
 
 			pBomb = CREATE_NAMED_ENTITY(MAKE_STRING("tf_gl_grenade"));
-			DispatchSpawn(pBomb);
+			m_DispatchSpawn(pBomb);
 			pBomb->v.dmg = 50;
 
 			if(pEntity->v.euser2->v.flags & FL_DUCKING)     zOfs = 0;
